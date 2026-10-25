@@ -35,32 +35,32 @@ from self_whisper.core.config import config
 from self_whisper.audio.capture import list_input_devices, AudioCaptureEngine
 
 
-def create_mic_pixmap(size: int = 22, bg: str = "#2563eb") -> QPixmap:
-    """Modern vector microphone glyph on a gradient disc (no emoji dependency)."""
+def create_mic_pixmap(size: int = 22, bg: str = "#27272a") -> QPixmap:
+    """Minimalist dark-gray gradient disc with a crisp white vector mic glyph."""
     from PyQt6.QtGui import QLinearGradient
     pixmap = QPixmap(size, size)
     pixmap.fill(QColor(0, 0, 0, 0))
     p = QPainter(pixmap)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     s = float(size)
-    # backdrop gradient disc
-    base = QColor(bg)
-    grad = QLinearGradient(0, 0, s, s)
-    grad.setColorAt(0.0, base.lighter(135))
-    grad.setColorAt(1.0, base.darker(115))
+    # backdrop dark-gray gradient disc with 1px subtle border
+    grad = QLinearGradient(0, 0, 0, s)
+    grad.setColorAt(0.0, QColor("#27272a"))
+    grad.setColorAt(1.0, QColor("#09090b"))
     p.setBrush(QBrush(grad))
-    p.setPen(Qt.PenStyle.NoPen)
-    p.drawEllipse(0, 0, size, size)
+    p.setPen(QPen(QColor("#3f3f46"), 1.2))
+    p.drawEllipse(1, 1, size - 2, size - 2)
     # mic capsule
-    white = QBrush(QColor("#FFFFFF"))
+    white = QBrush(QColor("#FAFAFA"))
     cap_w, cap_h = s * 0.26, s * 0.44
     p.setBrush(white)
+    p.setPen(Qt.PenStyle.NoPen)
     p.drawRoundedRect(
         int((s - cap_w) / 2), int(s * 0.16), int(cap_w), int(cap_h),
         int(cap_w / 2), int(cap_w / 2),
     )
     # arch
-    pen = QPen(QColor("#FFFFFF"), max(2, int(s * 0.07)))
+    pen = QPen(QColor("#FAFAFA"), max(2, int(s * 0.07)))
     pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     p.setPen(pen)
     p.setBrush(Qt.BrushStyle.NoBrush)
@@ -99,189 +99,199 @@ class SettingsDialog(QDialog):
     def _init_styling(self):
         self.setStyleSheet("""
             QDialog {
-                background-color: #1c1f26;
-                color: #e8ecf4;
-                font-family: 'Segoe UI Variable Text', 'Segoe UI', Arial, sans-serif;
+                background-color: #09090b;
+                color: #fafafa;
+                font-family: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', Arial, sans-serif;
             }
             QTabWidget::pane {
-                background-color: #1c1f26;
-                border: 1px solid #3a3f4c;
+                background-color: #09090b;
+                border: 1px solid #27272a;
                 border-radius: 10px;
                 padding: 6px;
             }
             QTabBar::tab {
-                background-color: #252930;
-                color: #9aa3b8;
-                border: 1px solid #3a3f4c;
+                background-color: #09090b;
+                color: #a1a1aa;
+                border: 1px solid #18181b;
                 border-bottom: none;
-                border-top-left-radius: 8px;
-                border-top-right-radius: 8px;
+                border-top-left-radius: 7px;
+                border-top-right-radius: 7px;
                 padding: 7px 14px;
                 margin-right: 4px;
                 font-size: 12px;
-                font-weight: 600;
+                font-weight: 500;
             }
             QTabBar::tab:selected {
-                background-color: #2563eb;
-                color: #ffffff;
-                border-color: #3b82f6;
+                background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #27272a, stop:1 #18181b);
+                color: #fafafa;
+                border-color: #3f3f46;
+                font-weight: 600;
             }
             QTabBar::tab:hover:!selected {
-                background-color: #2f333d;
-                color: #e8ecf4;
+                background-color: #18181b;
+                color: #e4e4e7;
+                border-color: #27272a;
             }
             QFrame.selfui-card {
-                background-color: #252930;
-                border: 1px solid #3a3f4c;
-                border-radius: 12px;
+                background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #141417, stop:1 #0d0d10);
+                border: 1px solid #27272a;
+                border-radius: 10px;
             }
             QLabel {
-                color: #e8ecf4;
+                color: #e4e4e7;
                 font-size: 12px;
+                background: transparent;
             }
             QLabel.hint {
-                color: #9aa3b8;
+                color: #a1a1aa;
                 font-size: 11px;
+                background: transparent;
             }
             QLineEdit {
-                background-color: #1c1f26;
-                border: 1.5px solid #3a3f4c;
-                border-radius: 8px;
-                color: #e8ecf4;
+                background-color: #09090b;
+                border: 1px solid #27272a;
+                border-radius: 7px;
+                color: #fafafa;
                 padding: 7px 11px;
                 font-size: 12px;
             }
             QLineEdit:focus {
-                border-color: #5b9cf6;
+                border-color: #71717a;
             }
             QComboBox {
-                background-color: #1c1f26;
-                border: 1.5px solid #3a3f4c;
-                border-radius: 8px;
-                color: #e8ecf4;
+                background-color: #09090b;
+                border: 1px solid #27272a;
+                border-radius: 7px;
+                color: #fafafa;
                 padding: 6px 10px;
                 font-size: 12px;
             }
             QComboBox:focus {
-                border-color: #5b9cf6;
+                border-color: #71717a;
             }
             QComboBox QAbstractItemView {
-                background-color: #252930;
-                color: #e8ecf4;
-                selection-background-color: #2563eb;
+                background-color: #09090b;
+                color: #fafafa;
+                selection-background-color: #27272a;
                 selection-color: #ffffff;
-                border: 1.5px solid #3a3f4c;
+                border: 1px solid #27272a;
                 padding: 4px;
                 outline: none;
             }
             QRadioButton, QCheckBox {
-                color: #e8ecf4;
+                color: #e4e4e7;
                 font-size: 12px;
                 spacing: 8px;
+                background: transparent;
             }
             QCheckBox::indicator {
-                width: 16px;
-                height: 16px;
-                border: 1.5px solid #3a3f4c;
+                width: 15px;
+                height: 15px;
+                border: 1px solid #3f3f46;
                 border-radius: 4px;
-                background: #1c1f26;
+                background: #09090b;
             }
             QCheckBox::indicator:checked {
-                background-color: #2563eb;
-                border-color: #5b9cf6;
+                background-color: #fafafa;
+                border-color: #fafafa;
             }
             QRadioButton::indicator {
-                width: 16px;
-                height: 16px;
-                border: 1.5px solid #3a3f4c;
+                width: 15px;
+                height: 15px;
+                border: 1px solid #3f3f46;
                 border-radius: 8px;
-                background: #1c1f26;
+                background: #09090b;
             }
             QRadioButton::indicator:checked {
-                background-color: #2563eb;
-                border-color: #5b9cf6;
+                background-color: #fafafa;
+                border-color: #fafafa;
             }
             QPushButton {
-                background-color: #2f333d;
-                border: 1px solid #3a3f4c;
-                border-radius: 8px;
-                color: #e8ecf4;
+                background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #1c1c20, stop:1 #121215);
+                border: 1px solid #27272a;
+                border-radius: 7px;
+                color: #e4e4e7;
                 padding: 7px 14px;
                 font-size: 12px;
                 font-weight: 500;
             }
             QPushButton:hover {
-                background-color: #3a3f4c;
+                background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #27272a, stop:1 #18181b);
+                border-color: #3f3f46;
                 color: #ffffff;
             }
             QPushButton#PrimaryBtn {
-                background-color: #2563eb;
-                border: 1px solid #3b82f6;
-                color: #ffffff;
+                background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #ffffff, stop:1 #e4e4e7);
+                border: 1px solid #ffffff;
+                color: #09090b;
                 font-weight: 600;
                 padding: 8px 20px;
             }
             QPushButton#PrimaryBtn:hover {
-                background-color: #1d4ed8;
+                background-color: #d4d4d8;
+                border-color: #d4d4d8;
+                color: #09090b;
             }
             QPushButton#ActionBtn {
-                background-color: rgba(91, 156, 246, 0.12);
-                border: 1px solid #5b9cf6;
-                color: #5b9cf6;
+                background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #27272a, stop:1 #18181b);
+                border: 1px solid #3f3f46;
+                color: #fafafa;
                 padding: 6px 12px;
                 font-weight: 600;
             }
             QPushButton#ActionBtn:hover {
-                background-color: rgba(91, 156, 246, 0.25);
-                color: #7db3f8;
+                background-color: #3f3f46;
+                border-color: #52525b;
+                color: #ffffff;
             }
             QPushButton#DangerBtn {
-                background-color: rgba(220, 38, 38, 0.12);
-                border: 1px solid #dc2626;
-                color: #fca5a5;
+                background-color: rgba(239, 68, 68, 0.08);
+                border: 1px solid rgba(239, 68, 68, 0.35);
+                color: #f87171;
                 padding: 7px 14px;
                 font-weight: 600;
             }
             QPushButton#DangerBtn:hover {
                 background-color: #dc2626;
+                border-color: #ef4444;
                 color: #ffffff;
             }
             QProgressBar {
-                background-color: #1c1f26;
-                border: 1px solid #3a3f4c;
-                border-radius: 6px;
-                height: 12px;
+                background-color: #09090b;
+                border: 1px solid #27272a;
+                border-radius: 5px;
+                height: 10px;
                 text-align: center;
             }
             QProgressBar::chunk {
-                background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0ea472, stop:1 #34d399);
-                border-radius: 5px;
+                background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #a1a1aa, stop:1 #fafafa);
+                border-radius: 4px;
             }
             QPlainTextEdit, QListWidget {
-                background-color: #14161b;
-                border: 1px solid #3a3f4c;
+                background-color: #050507;
+                border: 1px solid #27272a;
                 border-radius: 8px;
-                color: #d6dbe6;
-                font-family: Consolas, monospace;
+                color: #d4d4d8;
+                font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
                 font-size: 11px;
                 padding: 6px;
             }
             QScrollArea {
-                background-color: #1c1f26;
+                background-color: #09090b;
                 border: none;
             }
             QScrollArea QScrollBar:vertical {
                 background: none;
-                width: 10px;
+                width: 8px;
                 margin: 2px 0 2px 0;
             }
             QScrollArea QScrollBar::handle:vertical {
-                background-color: #3a3f4c;
-                border-radius: 5px;
+                background-color: #27272a;
+                border-radius: 4px;
                 min-height: 30px;
             }
             QScrollArea QScrollBar::handle:vertical:hover {
-                background-color: #5b9cf6;
+                background-color: #52525b;
             }
             QScrollArea QScrollBar::add-line:vertical,
             QScrollArea QScrollBar::sub-line:vertical {
@@ -302,7 +312,7 @@ class SettingsDialog(QDialog):
         card_layout.setContentsMargins(16, 12, 16, 14)
         card_layout.setSpacing(8)
         header = QLabel(title, card)
-        header.setStyleSheet("color: #5b9cf6; font-size: 13px; font-weight: 700;")
+        header.setStyleSheet("color: #fafafa; font-size: 12px; font-weight: 600; letter-spacing: 0.2px;")
         card_layout.addWidget(header)
         return card, card_layout
 
@@ -317,7 +327,10 @@ class SettingsDialog(QDialog):
 
         # Header
         header_widget = QWidget(self)
-        header_widget.setStyleSheet("background-color: #252930; border-bottom: 1px solid #3a3f4c;")
+        header_widget.setStyleSheet(
+            "background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #141417, stop:1 #09090b); "
+            "border-bottom: 1px solid #27272a;"
+        )
         header_layout = QHBoxLayout(header_widget)
         header_layout.setContentsMargins(18, 12, 18, 12)
 
@@ -327,10 +340,10 @@ class SettingsDialog(QDialog):
 
         title_box = QVBoxLayout()
         title_box.setSpacing(2)
-        title_label = QLabel("Self-Whisper Settings", header_widget)
-        title_label.setStyleSheet("font-size: 16px; font-weight: 800; color: #e8ecf4;")
+        title_label = QLabel("Self-Whisper", header_widget)
+        title_label.setStyleSheet("font-size: 15px; font-weight: 700; color: #fafafa;")
         title_box.addWidget(title_label)
-        sub_label = QLabel("Gemini Live speech-to-text for Windows", header_widget)
+        sub_label = QLabel("Real-time Gemini Live speech-to-text for Windows", header_widget)
         sub_label.setProperty("class", "hint")
         title_box.addWidget(sub_label)
         header_layout.addLayout(title_box)
@@ -360,7 +373,10 @@ class SettingsDialog(QDialog):
 
         # Footer
         footer_widget = QWidget(self)
-        footer_widget.setStyleSheet("background-color: #252930; border-top: 1px solid #3a3f4c;")
+        footer_widget.setStyleSheet(
+            "background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #0d0d10, stop:1 #09090b); "
+            "border-top: 1px solid #27272a;"
+        )
         footer_layout = QHBoxLayout(footer_widget)
         footer_layout.setContentsMargins(18, 10, 18, 10)
         self.quit_btn = QPushButton("Quit App", footer_widget)
@@ -395,7 +411,7 @@ class SettingsDialog(QDialog):
         """
         # Snapshot first: setWidget() reparents the page, which auto-removes
         # its tab and shifts indices — so detach everything up front.
-        bg = QColor("#1c1f26")
+        bg = QColor("#09090b")
         pages = [(self.tabs.widget(i), self.tabs.tabText(i)) for i in range(self.tabs.count())]
         while self.tabs.count():
             self.tabs.removeTab(0)
@@ -467,7 +483,9 @@ class SettingsDialog(QDialog):
             "Live Transcribe: unlimited requests/day and per minute, 20K tokens/min — "
             "enough for a single user.\n"
             "Flash Lite (rewrite/translate): 500 requests/day, 15/min, 250K tokens/min — "
-            "pretty solid for a single user.",
+            "pretty solid for a single user.\n"
+            "Privacy note: on the free Google AI Studio tier, Google may review or use "
+            "submitted audio/text to improve its products.",
             tab,
         )
         self.limits_note.setObjectName("limits_note")
@@ -475,6 +493,14 @@ class SettingsDialog(QDialog):
         self.limits_note.setWordWrap(True)
         limits_cl.addWidget(self.limits_note)
         layout.addWidget(limits_card)
+
+        sys_card, sys_cl = self._create_card("Windows Integration", tab)
+        self.startup_check = QCheckBox("Launch Self-Whisper automatically when Windows starts", tab)
+        self.startup_check.setToolTip(
+            "Registers Self-Whisper in your user startup items (no admin rights required)."
+        )
+        sys_cl.addWidget(self.startup_check)
+        layout.addWidget(sys_card)
 
         layout.addStretch(1)
         self.tabs.addTab(tab, "Connection")
@@ -495,6 +521,13 @@ class SettingsDialog(QDialog):
 
         self.sound_check = QCheckBox("Play chime on recording start/stop", tab)
         form.addRow("Sound:", self.sound_check)
+
+        self.vocab_input = QLineEdit(tab)
+        self.vocab_input.setPlaceholderText("e.g. Self Study, Dhaka, PyQt6, নাম, প্রজেক্ট (comma-separated)")
+        self.vocab_input.setToolTip(
+            "Custom names, technical terms, or domain vocabulary to guide accurate spelling."
+        )
+        form.addRow("Custom terms:", self.vocab_input)
 
         self.rewrite_check = QCheckBox("Rewrite full phrase after dictation ends", tab)
         self.rewrite_check.setToolTip(
@@ -556,6 +589,11 @@ class SettingsDialog(QDialog):
         card3, cl3 = self._create_card("Floating Bar", tab)
         self.auto_hide_check = QCheckBox("Auto-hide bar (show only while recording)", tab)
         cl3.addWidget(self.auto_hide_check)
+        self.preview_check = QCheckBox("Show live transcript preview bubble above floating bar", tab)
+        self.preview_check.setToolTip(
+            "Displays a floating caption bubble above the bar as you speak."
+        )
+        cl3.addWidget(self.preview_check)
         pos_row = QHBoxLayout()
         pos_row.addWidget(QLabel("Bar lives in the bottom-right corner.", tab), 1)
         self.reset_hud_btn = QPushButton("Reset Position", tab)
@@ -580,6 +618,10 @@ class SettingsDialog(QDialog):
         for idx, name in list_input_devices():
             self.device_combo.addItem(f"[{idx}] {name}", idx)
         dev_row.addWidget(self.device_combo, 1)
+        self.refresh_mic_btn = QPushButton("Refresh", tab)
+        self.refresh_mic_btn.setToolTip("Re-scan connected audio input devices")
+        self.refresh_mic_btn.clicked.connect(self._refresh_mic_devices)
+        dev_row.addWidget(self.refresh_mic_btn)
         self.test_mic_btn = QPushButton("Test Mic", tab)
         self.test_mic_btn.setObjectName("ActionBtn")
         self.test_mic_btn.setMinimumWidth(100)
@@ -751,7 +793,12 @@ class SettingsDialog(QDialog):
         layout.setSpacing(8)
 
         hist_row = QHBoxLayout()
-        hist_row.addWidget(QLabel("Dictation history:", tab), 1)
+        hist_row.addWidget(QLabel("Dictation history (double-click any item to copy):", tab), 1)
+        self.hist_search_input = QLineEdit(tab)
+        self.hist_search_input.setPlaceholderText("Filter history...")
+        self.hist_search_input.setMaximumWidth(180)
+        self.hist_search_input.textChanged.connect(self._filter_history)
+        hist_row.addWidget(self.hist_search_input)
         self.copy_hist_btn = QPushButton("Copy", tab)
         self.copy_hist_btn.clicked.connect(self._copy_history)
         hist_row.addWidget(self.copy_hist_btn)
@@ -759,6 +806,7 @@ class SettingsDialog(QDialog):
 
         self.history_list = QListWidget(tab)
         self.history_list.setMinimumHeight(120)
+        self.history_list.itemDoubleClicked.connect(self._copy_history_item)
         layout.addWidget(self.history_list, 1)
 
         log_row = QHBoxLayout()
@@ -805,9 +853,34 @@ class SettingsDialog(QDialog):
                 return
             if kind == "dictation":
                 self.history_list.addItem(line)
+                q = self.hist_search_input.text().strip().lower() if hasattr(self, "hist_search_input") else ""
+                if q and q not in line.lower():
+                    self.history_list.item(self.history_list.count() - 1).setHidden(True)
                 self.history_list.scrollToBottom()
             elif line:
                 self.log_view.appendPlainText(line)
+        except Exception:
+            pass
+
+    def _filter_history(self, query: str):
+        try:
+            q = (query or "").strip().lower()
+            for i in range(self.history_list.count()):
+                item = self.history_list.item(i)
+                if item is not None:
+                    item.setHidden(bool(q and q not in item.text().lower()))
+        except Exception:
+            pass
+
+    def _copy_history_item(self, item):
+        try:
+            if item is None:
+                return
+            raw = item.text()
+            # Strip leading "[YYYY-MM-DD HH:MM:SS] " timestamp prefix when copying single entry
+            if raw.startswith("[") and "] " in raw:
+                raw = raw.split("] ", 1)[1]
+            QApplication.clipboard().setText(raw)
         except Exception:
             pass
 
@@ -840,6 +913,23 @@ class SettingsDialog(QDialog):
         config.set("hud_y", None, auto_save=True)
         self.hud_reset_requested.emit()
         QMessageBox.information(self, "Bar Position Reset", "The floating bar was reset to the bottom-right corner.")
+
+    def _refresh_mic_devices(self):
+        """Re-enumerates audio input devices while preserving current selection."""
+        try:
+            prev_data = self.device_combo.currentData()
+            self.device_combo.blockSignals(True)
+            self.device_combo.clear()
+            self.device_combo.addItem("Default System Microphone", -1)
+            for idx, name in list_input_devices():
+                self.device_combo.addItem(f"[{idx}] {name}", idx)
+            self.device_combo.blockSignals(False)
+            for i in range(self.device_combo.count()):
+                if self.device_combo.itemData(i) == prev_data:
+                    self.device_combo.setCurrentIndex(i)
+                    break
+        except Exception:
+            pass
 
     def _toggle_mic_test(self):
         """Starts or stops the real-time microphone test meter."""
@@ -1020,10 +1110,19 @@ class SettingsDialog(QDialog):
             self.correct_combo.setCurrentIndex(cor_idx)
 
         self.sound_check.setChecked(config.get("sound_effects_enabled", True))
+        self.vocab_input.setText(config.get("custom_vocabulary", ""))
         self.rewrite_check.setChecked(config.get("rewrite_enabled", False))
         self.rewrite_model_combo.setCurrentText(config.get("rewrite_model", "gemini-3.5-flash-lite"))
         self.translator_check.setChecked(config.get("translator_enabled", False))
         self.auto_hide_check.setChecked(config.get("auto_hide_hud", False))
+        self.preview_check.setChecked(config.get("show_preview_text", True))
+        try:
+            from self_whisper.platform_win.startup import is_startup_enabled
+            self.startup_check.setChecked(
+                is_startup_enabled() or bool(config.get("launch_at_startup", False))
+            )
+        except Exception:
+            self.startup_check.setChecked(bool(config.get("launch_at_startup", False)))
 
         inj = config.get("injection_mode", "typewriter")
         if inj == "smart_paste":
@@ -1072,16 +1171,26 @@ class SettingsDialog(QDialog):
         except Exception:
             stored_key = typed_key
 
+        startup_on = self.startup_check.isChecked()
+        try:
+            from self_whisper.platform_win.startup import set_startup_enabled
+            set_startup_enabled(startup_on)
+        except Exception:
+            pass
+
         updates = {
             "api_key": stored_key,
             "model": self.model_combo.currentText().strip(),
             # language_mode intentionally untouched: picked from bar/tray menu.
             "correction_level": self.correct_combo.currentData(),
+            "custom_vocabulary": self.vocab_input.text().strip(),
             "rewrite_enabled": self.rewrite_check.isChecked(),
             "rewrite_model": self.rewrite_model_combo.currentText().strip() or "gemini-3.5-flash-lite",
             "translator_enabled": self.translator_check.isChecked(),
             "sound_effects_enabled": self.sound_check.isChecked(),
             "auto_hide_hud": self.auto_hide_check.isChecked(),
+            "show_preview_text": self.preview_check.isChecked(),
+            "launch_at_startup": startup_on,
             "injection_mode": inj_mode,
             "hotkey_toggle": self.toggle_key_input.text().strip(),
             "hotkey_push_to_talk": self.ptt_key_input.text().strip(),

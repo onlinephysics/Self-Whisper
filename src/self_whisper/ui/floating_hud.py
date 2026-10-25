@@ -69,7 +69,7 @@ def make_hud_icon(kind: str, size: int = 20) -> QIcon:
         p.drawRoundedRect(QRectF(s * 0.44, s * 0.22, s * 0.12, s * 0.38), 2, 2)
         p.drawEllipse(QRectF(s * 0.44, s * 0.66, s * 0.12, s * 0.12))
     elif kind == "gear":
-        pen = QPen(QColor("#9aa3b8"), max(1.6, s * 0.09))
+        pen = QPen(QColor("#a1a1aa"), max(1.6, s * 0.09))
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         p.setPen(pen)
         p.setBrush(Qt.BrushStyle.NoBrush)
@@ -93,6 +93,84 @@ LANGUAGE_BADGES = {
     "en_only": "EN",
     "auto": "AUTO",
 }
+
+
+class TranscriptPreviewToast(QWidget):
+    """Floating non-activating caption bubble positioned just above the HUD pill."""
+
+    def __init__(self):
+        super().__init__()
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(8, 8, 8, 8)
+        self.label = QLabel("", self)
+        self.label.setObjectName("PreviewBubble")
+        self.label.setWordWrap(True)
+        self.label.setMaximumWidth(340)
+        self.label.setMinimumWidth(160)
+        self.label.setStyleSheet("""
+            QLabel#PreviewBubble {
+                background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(24, 24, 27, 0.96), stop:1 rgba(10, 10, 12, 0.98));
+                border: 1px solid #27272a;
+                border-radius: 10px;
+                color: #fafafa;
+                font-family: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', 'Nirmala UI', sans-serif;
+                font-size: 12px;
+                padding: 7px 12px;
+            }
+        """)
+        layout.addWidget(self.label)
+
+    def show_text(self, text: str, anchor_hud: QWidget):
+        clean = (text or "").strip()
+        if not clean:
+            self.hide()
+            return
+        if len(clean) > 140:
+            clean = "…" + clean[-138:]
+        self.label.setText(clean)
+        self.label.adjustSize()
+        self.adjustSize()
+        self.reposition(anchor_hud)
+        if not self.isVisible():
+            self.show()
+
+    def reposition(self, anchor_hud: QWidget):
+        if anchor_hud is None:
+            return
+        try:
+            hud_geo = anchor_hud.frameGeometry()
+            x = hud_geo.center().x() - self.width() // 2
+            y = hud_geo.top() - self.height() + 4
+            screen = anchor_hud.screen()
+            if screen:
+                avail = screen.availableGeometry()
+                x = max(avail.left() + 8, min(x, avail.right() - self.width() - 8))
+                if y < avail.top() + 8:
+                    y = hud_geo.bottom() - 4
+            self.move(x, y)
+        except Exception:
+            pass
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        try:
+            import ctypes
+            GWL_EXSTYLE = -20
+            WS_EX_NOACTIVATE = 0x08000000
+            hwnd = int(self.winId())
+            cur = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            ctypes.windll.user32.SetWindowLongW(hwnd, GWL_EXSTYLE, cur | WS_EX_NOACTIVATE)
+        except Exception:
+            pass
 
 
 class ModernAudioVisualizer(QWidget):
@@ -151,26 +229,23 @@ class ModernAudioVisualizer(QWidget):
             rect = QRectF(x, y, bar_width, h)
 
             if self.state == "listening":
-                # Vibrant gradient: SelfUI wrong/crimson tokens
                 grad = QLinearGradient(x, y, x, y + h)
                 grad.setColorAt(0.0, QColor("#f87171"))
-                grad.setColorAt(1.0, QColor("#dc2626"))
+                grad.setColorAt(1.0, QColor("#ef4444"))
                 painter.setBrush(QBrush(grad))
             elif self.state == "transcribing":
-                # SelfUI warning tokens
                 grad = QLinearGradient(x, y, x, y + h)
                 grad.setColorAt(0.0, QColor("#fbbf24"))
-                grad.setColorAt(1.0, QColor("#d97706"))
+                grad.setColorAt(1.0, QColor("#f59e0b"))
                 painter.setBrush(QBrush(grad))
             elif self.state == "done":
-                # SelfUI accent/correct tokens
                 grad = QLinearGradient(x, y, x, y + h)
                 grad.setColorAt(0.0, QColor("#34d399"))
-                grad.setColorAt(1.0, QColor("#0ea472"))
+                grad.setColorAt(1.0, QColor("#10b981"))
                 painter.setBrush(QBrush(grad))
             else:
-                # Idle slate (SelfUI border token)
-                painter.setBrush(QBrush(QColor("#3a3f4c")))
+                # Idle minimalist zinc bar
+                painter.setBrush(QBrush(QColor("#3f3f46")))
 
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawRoundedRect(rect, 1.8, 1.8)
@@ -203,6 +278,8 @@ class FloatingHUD(QWidget):
         self._drag_threshold = 5  # px: below this it's a click, not a drag
         self.current_state = "idle"
         self._lang_mode = "bn_primary"
+        self._show_preview = True
+        self._preview_toast = TranscriptPreviewToast()
 
         self._init_ui()
 
@@ -290,15 +367,14 @@ class FloatingHUD(QWidget):
         self._apply_theme("idle")
 
     def _apply_theme(self, state: str):
-        """Applies dynamic theme and glowing borders based on state."""
+        """Applies minimalist dark-gray gradient theme and refined state borders."""
         self.current_state = state
 
         if state == "listening":
-            # SelfUI Vivid Crimson Glowing Border
             self.container.setStyleSheet("""
                 QWidget#HudContainer {
-                    background-color: rgba(28, 31, 38, 0.97);
-                    border: 2px solid #f87171;
+                    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(24, 24, 27, 0.98), stop:1 rgba(9, 9, 11, 0.99));
+                    border: 1.5px solid #ef4444;
                     border-radius: 21px;
                 }
                 QPushButton#RecordBtn {
@@ -310,35 +386,34 @@ class FloatingHUD(QWidget):
                     font-weight: bold;
                 }
                 QPushButton#LangBtn {
-                    background-color: rgba(220, 38, 38, 0.16);
-                    border: 1px solid rgba(248, 113, 113, 0.5);
+                    background-color: rgba(239, 68, 68, 0.14);
+                    border: 1px solid rgba(248, 113, 113, 0.4);
                     border-radius: 99px;
                     color: #fca5a5;
                     font-size: 10px;
                     font-weight: 600;
-                    padding: 2px 7px;
+                    padding: 2px 8px;
                 }
                 QPushButton#SettingsBtn {
                     background-color: transparent;
                     border: none;
                     border-radius: 13px;
-                    color: #9aa3b8;
+                    color: #a1a1aa;
                     font-size: 12px;
                 }
                 QPushButton#SettingsBtn:hover {
-                    background-color: rgba(255, 255, 255, 0.1);
-                    color: #ffffff;
+                    background-color: rgba(255, 255, 255, 0.08);
+                    color: #fafafa;
                 }
             """)
-            self.shadow.setColor(QColor(248, 113, 113, 160))
-            self.shadow.setBlurRadius(24)
+            self.shadow.setColor(QColor(239, 68, 68, 130))
+            self.shadow.setBlurRadius(22)
 
         elif state == "transcribing":
-            # SelfUI Amber Gold Warning Glow
             self.container.setStyleSheet("""
                 QWidget#HudContainer {
-                    background-color: rgba(28, 31, 38, 0.97);
-                    border: 2px solid #fbbf24;
+                    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(24, 24, 27, 0.98), stop:1 rgba(9, 9, 11, 0.99));
+                    border: 1.5px solid #f59e0b;
                     border-radius: 21px;
                 }
                 QPushButton#RecordBtn {
@@ -350,39 +425,38 @@ class FloatingHUD(QWidget):
                     font-weight: bold;
                 }
                 QPushButton#LangBtn {
-                    background-color: rgba(217, 119, 6, 0.16);
-                    border: 1px solid rgba(251, 191, 36, 0.5);
+                    background-color: rgba(245, 158, 11, 0.14);
+                    border: 1px solid rgba(251, 191, 36, 0.4);
                     border-radius: 99px;
                     color: #fcd34d;
                     font-size: 10px;
                     font-weight: 600;
-                    padding: 2px 7px;
+                    padding: 2px 8px;
                 }
                 QPushButton#SettingsBtn {
                     background-color: transparent;
                     border: none;
                     border-radius: 13px;
-                    color: #9aa3b8;
+                    color: #a1a1aa;
                     font-size: 12px;
                 }
                 QPushButton#SettingsBtn:hover {
-                    background-color: rgba(255, 255, 255, 0.1);
-                    color: #ffffff;
+                    background-color: rgba(255, 255, 255, 0.08);
+                    color: #fafafa;
                 }
             """)
-            self.shadow.setColor(QColor(251, 191, 36, 150))
-            self.shadow.setBlurRadius(22)
+            self.shadow.setColor(QColor(245, 158, 11, 120))
+            self.shadow.setBlurRadius(20)
 
         elif state == "done":
-            # SelfUI Emerald Green Accent Glow
             self.container.setStyleSheet("""
                 QWidget#HudContainer {
-                    background-color: rgba(28, 31, 38, 0.97);
-                    border: 2px solid #34d399;
+                    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(24, 24, 27, 0.98), stop:1 rgba(9, 9, 11, 0.99));
+                    border: 1.5px solid #10b981;
                     border-radius: 21px;
                 }
                 QPushButton#RecordBtn {
-                    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #34d399, stop:1 #0ea472);
+                    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #34d399, stop:1 #059669);
                     border: none;
                     border-radius: 15px;
                     color: #ffffff;
@@ -390,77 +464,77 @@ class FloatingHUD(QWidget):
                     font-weight: bold;
                 }
                 QPushButton#LangBtn {
-                    background-color: rgba(14, 164, 114, 0.16);
-                    border: 1px solid rgba(52, 211, 153, 0.5);
+                    background-color: rgba(16, 185, 129, 0.14);
+                    border: 1px solid rgba(52, 211, 153, 0.4);
                     border-radius: 99px;
                     color: #6ee7b7;
                     font-size: 10px;
                     font-weight: 600;
-                    padding: 2px 7px;
+                    padding: 2px 8px;
                 }
                 QPushButton#SettingsBtn {
                     background-color: transparent;
                     border: none;
                     border-radius: 13px;
-                    color: #9aa3b8;
+                    color: #a1a1aa;
                     font-size: 12px;
                 }
                 QPushButton#SettingsBtn:hover {
-                    background-color: rgba(255, 255, 255, 0.1);
-                    color: #ffffff;
+                    background-color: rgba(255, 255, 255, 0.08);
+                    color: #fafafa;
                 }
             """)
-            self.shadow.setColor(QColor(52, 211, 153, 160))
-            self.shadow.setBlurRadius(22)
+            self.shadow.setColor(QColor(16, 185, 129, 130))
+            self.shadow.setBlurRadius(20)
 
         else:
-            # Idle Theme with SelfUI Dark Tokens (#1c1f26, #252930, #3a3f4c, #5b9cf6)
+            # Minimalist Dark-Gray Gradient Theme (Vercel / OpenCode / Linear aesthetic)
             self.container.setStyleSheet("""
                 QWidget#HudContainer {
-                    background-color: rgba(28, 31, 38, 0.96);
-                    border: 1.5px solid #3a3f4c;
+                    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(24, 24, 27, 0.97), stop:1 rgba(9, 9, 11, 0.98));
+                    border: 1px solid #27272a;
                     border-radius: 21px;
                 }
                 QPushButton#RecordBtn {
-                    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(91, 156, 246, 0.22), stop:1 rgba(37, 99, 235, 0.22));
-                    border: 1px solid rgba(91, 156, 246, 0.35);
+                    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #27272a, stop:1 #18181b);
+                    border: 1px solid #3f3f46;
                     border-radius: 15px;
-                    color: #5b9cf6;
+                    color: #fafafa;
                     font-size: 13px;
                 }
                 QPushButton#RecordBtn:hover {
-                    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #3b82f6, stop:1 #2563eb);
-                    border-color: #5b9cf6;
+                    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #3f3f46, stop:1 #27272a);
+                    border-color: #52525b;
                     color: #ffffff;
                 }
                 QPushButton#LangBtn {
-                    background-color: #252930;
-                    border: 1px solid #3a3f4c;
+                    background-color: #18181b;
+                    border: 1px solid #27272a;
                     border-radius: 99px;
-                    color: #5b9cf6;
+                    color: #d4d4d8;
                     font-size: 10px;
                     font-weight: 600;
-                    padding: 2px 7px;
+                    padding: 2px 8px;
                 }
                 QPushButton#LangBtn:hover {
-                    background-color: rgba(91, 156, 246, 0.14);
-                    border-color: #5b9cf6;
-                    color: #7db3f8;
+                    background-color: #27272a;
+                    border-color: #3f3f46;
+                    color: #fafafa;
                 }
                 QPushButton#SettingsBtn {
                     background-color: transparent;
                     border: none;
                     border-radius: 13px;
-                    color: #9aa3b8;
+                    color: #a1a1aa;
                     font-size: 13px;
                 }
                 QPushButton#SettingsBtn:hover {
-                    background-color: rgba(255, 255, 255, 0.1);
-                    color: #ffffff;
+                    background-color: rgba(255, 255, 255, 0.08);
+                    color: #fafafa;
                 }
             """)
-            self.shadow.setColor(QColor(0, 0, 0, 140))
-            self.shadow.setBlurRadius(16)
+            self.shadow.setColor(QColor(0, 0, 0, 180))
+            self.shadow.setBlurRadius(18)
 
     def set_status(self, status: str, text: str = ""):
         """
@@ -476,16 +550,22 @@ class FloatingHUD(QWidget):
 
         elif status == "transcribing":
             self.record_btn.setIcon(make_hud_icon("work"))
-            self.setToolTip("Finalizing transcription...")
+            self.setToolTip(text or "Finalizing transcription...")
+            if text and self._show_preview:
+                self._preview_toast.show_text(text, self)
 
         elif status == "done":
             self.record_btn.setIcon(make_hud_icon("check"))
             self.setToolTip("Dictation finalized!")
+            if text and self._show_preview:
+                self._preview_toast.show_text(text, self)
             QTimer.singleShot(1500, self._reset_to_idle)
 
         elif status == "error":
             self.record_btn.setIcon(make_hud_icon("warn"))
             self.setToolTip(text or "Error! Check Settings.")
+            if text:
+                self._preview_toast.show_text(text, self)
             QTimer.singleShot(3000, self._reset_to_idle)
 
         else:
@@ -496,13 +576,30 @@ class FloatingHUD(QWidget):
         self.visualizer.set_state("idle")
         self.record_btn.setIcon(make_hud_icon("mic"))
         self.setToolTip("Self-Whisper (Ctrl+Shift+Space to talk)")
+        try:
+            self._preview_toast.hide()
+        except Exception:
+            pass
 
     def update_audio_level(self, level: float):
         self.visualizer.set_level(level)
 
+    def set_show_preview(self, enabled: bool):
+        self._show_preview = bool(enabled)
+        if not self._show_preview:
+            try:
+                self._preview_toast.hide()
+            except Exception:
+                pass
+
     def set_preview_text(self, text: str):
-        """Kept for API compatibility; text is written live to active window."""
-        pass
+        """Shows live transcript preview bubble above the floating bar when enabled."""
+        if not self._show_preview:
+            return
+        try:
+            self._preview_toast.show_text(text, self)
+        except Exception:
+            pass
 
     def update_language_badge(self, lang_mode: str):
         self._lang_mode = lang_mode
@@ -516,19 +613,19 @@ class FloatingHUD(QWidget):
         menu = QMenu(self)
         menu.setStyleSheet("""
             QMenu {
-                background-color: #252930;
-                color: #e8ecf4;
-                border: 1px solid #3a3f4c;
+                background-color: #09090b;
+                color: #fafafa;
+                border: 1px solid #27272a;
                 border-radius: 8px;
                 padding: 4px;
             }
             QMenu::item {
                 padding: 6px 22px;
-                border-radius: 4px;
+                border-radius: 5px;
                 font-size: 12px;
             }
             QMenu::item:selected {
-                background-color: #2563eb;
+                background-color: #27272a;
                 color: #ffffff;
             }
         """)
@@ -587,6 +684,11 @@ class FloatingHUD(QWidget):
                     return
                 self._drag_moved = True
             self.move(event.globalPosition().toPoint() - self._drag_pos)
+            try:
+                if self._preview_toast.isVisible():
+                    self._preview_toast.reposition(self)
+            except Exception:
+                pass
             event.accept()
         else:
             event.ignore()
@@ -595,6 +697,20 @@ class FloatingHUD(QWidget):
         self._is_dragging = False
         self._drag_moved = False
         event.accept()
+
+    def hideEvent(self, event):
+        try:
+            self._preview_toast.hide()
+        except Exception:
+            pass
+        super().hideEvent(event)
+
+    def closeEvent(self, event):
+        try:
+            self._preview_toast.close()
+        except Exception:
+            pass
+        super().closeEvent(event)
 
     def showEvent(self, event):
         super().showEvent(event)

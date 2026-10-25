@@ -21,6 +21,7 @@ Only one copy runs at a time: launching it again just brings the running app for
    - Primary focus on **Bangla (বাংলা লিপি)** phonetics and vocabulary.
    - Flawless **code-switching ("Banglish")**: comfortably speak sentences mixing Bangla and English (e.g., *"আমি কালকে Discord-এ মিটিং করব"* or *"WhatsApp-এ লিঙ্কটা পাঠাও"*).
    - Pick the language from the floating bar or the tray menu (`BN · EN`, `বাংলা`, `EN`, `AUTO`). Hindi/Devanagari output is explicitly forbidden in every mode.
+   - **Custom Vocabulary**: add domain terms, proper nouns, or technical jargon in Settings → Language & Voice to guide accurate spelling.
 
 3. **Built-in Auto-Correction & Punctuation Refinement**:
    - Cleans up stutters, false starts, and filler sounds (*"uh"*, *"um"*, *"মানে"*).
@@ -32,10 +33,10 @@ Only one copy runs at a time: launching it again just brings the running app for
    - **Block paste** pastes once when you stop (best for complex যুক্তবর্ণ like ক্ষ, জ্ঞ, ঙ্ক in Electron/Office apps).
 
 5. **Modern Windows 11 UI**:
-   - **Floating bar**: draggable dark-mode pill with animated equalizer, vector mic icon, and language badge.
-   - **System tray**: background icon with full menu (toggle, language, settings, exit).
-   - **Settings**: tabbed dialog (Connection / Language & Voice / Microphone / Shortcuts / Logs) — no scrolling.
-   - **Logs tab**: dictation history plus the full application log, so no console window is needed.
+   - **Floating bar**: draggable dark-mode pill with animated equalizer, vector mic icon, language badge, and optional **live transcript preview bubble** above the bar.
+   - **System tray**: background icon with full menu (toggle, copy last dictation, checkable language focus, settings, exit).
+   - **Settings**: tabbed dialog (Connection / Language & Voice / Microphone / Shortcuts / Logs) with Launch at Windows Startup, live mic device refresh, and searchable dictation history.
+   - **Logs tab**: searchable dictation history (double-click any item to copy) plus the full application log, so no console window is needed.
 
 6. **Global Hotkeys (both always active — no mode to pick)**:
    - **Toggle**: press `Ctrl + Shift + Space` to start, press again to stop.
@@ -57,7 +58,7 @@ Only one copy runs at a time: launching it again just brings the running app for
 
 ### Option A — Installer (recommended, no Python needed)
 1. Double-click `build_installer.bat` (builds the app if needed, then the setup).
-2. Run `installer-out\Self-Whisper-Setup-2.0.0.exe` — the wizard lets you choose
+2. Run `installer-out\Self-Whisper-Setup-2.1.0.exe` — the wizard lets you choose
    the install folder, adds Start Menu shortcuts, and provides an uninstaller.
    No admin rights required.
 

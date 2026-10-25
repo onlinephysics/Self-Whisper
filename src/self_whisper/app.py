@@ -104,10 +104,13 @@ class SelfWhisperApp:
         # Initialize UI Components
         saved_x = config.get("hud_x")
         saved_y = config.get("hud_y")
+        initial_lang = config.get("language_mode", "bn_primary")
         self.hud = FloatingHUD(initial_x=saved_x, initial_y=saved_y)
-        self.hud.update_language_badge(config.get("language_mode", "bn_primary"))
+        self.hud.update_language_badge(initial_lang)
+        self.hud.set_show_preview(config.get("show_preview_text", True))
 
         self.tray = SelfWhisperTray()
+        self.tray.set_language_mode(initial_lang)
         self.tray.show()
         # Point users at the tray Exit entry (also visible in the hidden-icons overflow).
         self.tray.show_running_notice()
@@ -224,8 +227,13 @@ class SelfWhisperApp:
             self.tray.exit_requested.disconnect()
         except Exception:
             pass
+        try:
+            self.tray.copy_last_requested.disconnect()
+        except Exception:
+            pass
         self.tray.toggle_requested.connect(self.toggle_recording)
         self.tray.toggle_hud_requested.connect(self._toggle_hud_visibility)
+        self.tray.copy_last_requested.connect(self._copy_last_dictation)
         self.tray.settings_requested.connect(self.open_settings)
         self.tray.language_changed.connect(self._set_language)
         self.tray.exit_requested.connect(self.exit_app)
@@ -255,6 +263,20 @@ class SelfWhisperApp:
         else:
             self.hud.show()
 
+    def _copy_last_dictation(self):
+        """Copies the most recent dictation from history onto the Windows clipboard."""
+        try:
+            from self_whisper.core.log_store import get_dictations
+            items = get_dictations()
+            if not items:
+                self.hud.set_status("idle", "No dictation history yet.")
+                return
+            _, last_text = items[-1]
+            QApplication.clipboard().setText(last_text)
+            self.hud.set_status("done", f"Copied: {last_text}")
+        except Exception:
+            pass
+
     def _on_secondary_launch(self):
         """Another launch attempt: come forward instead of duplicating."""
         try:
@@ -281,6 +303,10 @@ class SelfWhisperApp:
     def _set_language(self, lang_mode: str):
         config.set("language_mode", lang_mode, auto_save=True)
         self.hud.update_language_badge(lang_mode)
+        try:
+            self.tray.set_language_mode(lang_mode)
+        except Exception:
+            pass
         # Session config (prompt + language hints) is fixed at setup and the
         # docs forbid changing it mid-connection — so reconnect immediately.
         # Otherwise the switch would silently keep transcribing with the stale
@@ -420,6 +446,7 @@ class SelfWhisperApp:
         fallback_model = config.get("fallback_model", "gemini-2.0-flash")
         corr_level = config.get("correction_level", "high")
         lang_mode = config.get("language_mode", "bn_primary")
+        custom_vocab = config.get("custom_vocabulary", "")
 
         if self.active_session is None or not self.active_session._is_connected:
             self.active_session = GeminiLiveSession(
@@ -428,6 +455,7 @@ class SelfWhisperApp:
                 fallback_model=fallback_model,
                 correction_level=corr_level,
                 language_mode=lang_mode,
+                custom_vocabulary=custom_vocab,
                 on_text_delta=lambda t: self.signals.preview_updated.emit(t),
                 on_turn_complete=lambda t: self.signals.inject_requested.emit(t),
                 on_status_change=lambda s: print(f"[GeminiLive Status] {s}"),
@@ -436,6 +464,7 @@ class SelfWhisperApp:
         else:
             try:
                 self.active_session.set_language_mode(lang_mode)
+                self.active_session.custom_vocabulary = custom_vocab
             except Exception:
                 pass
             self.active_session.reset_transcript()
@@ -533,6 +562,7 @@ class SelfWhisperApp:
         api_key = self._get_api_key()
         corr_level = config.get("correction_level", "high")
         lang_mode = config.get("language_mode", "bn_primary")
+        custom_vocab = config.get("custom_vocabulary", "")
 
         try:
             result_text = GeminiTranscribeFallback.transcribe_audio_clip(
@@ -541,6 +571,7 @@ class SelfWhisperApp:
                 model="gemini-2.0-flash",
                 correction_level=corr_level,
                 language_mode=lang_mode,
+                custom_vocabulary=custom_vocab,
             )
             if not self._turn_finalized:
                 if result_text:
@@ -599,6 +630,7 @@ class SelfWhisperApp:
         api_key = self._get_api_key()
         lang_mode = config.get("language_mode", "bn_primary")
         corr_level = config.get("correction_level", "high")
+        custom_vocab = config.get("custom_vocabulary", "")
         model = config.get("rewrite_model", "gemini-3.5-flash-lite") or "gemini-3.5-flash-lite"
         try:
             if target is not None:
@@ -608,6 +640,7 @@ class SelfWhisperApp:
                     model=model,
                     target=target,
                     correction_level=corr_level,
+                    custom_vocabulary=custom_vocab,
                 )
             else:
                 result = GeminiRewrite.rewrite_text(
@@ -616,6 +649,7 @@ class SelfWhisperApp:
                     model=model,
                     language_mode=lang_mode,
                     correction_level=corr_level,
+                    custom_vocabulary=custom_vocab,
                 )
         except Exception as e:
             print(f"[SelfWhisper] Post-pass error: {e}")
@@ -791,8 +825,14 @@ class SelfWhisperApp:
             self.active_session.stop()
             self.active_session = None
 
-        # Update language badge
-        self.hud.update_language_badge(config.get("language_mode", "bn_primary"))
+        # Update language badge and preview state
+        lang_mode = config.get("language_mode", "bn_primary")
+        self.hud.update_language_badge(lang_mode)
+        self.hud.set_show_preview(config.get("show_preview_text", True))
+        try:
+            self.tray.set_language_mode(lang_mode)
+        except Exception:
+            pass
 
         # Check Auto-Hide state
         if config.get("auto_hide_hud", False):

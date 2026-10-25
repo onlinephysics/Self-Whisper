@@ -83,14 +83,31 @@ STRICT_OUTPUT_SUFFIX = (
 )
 
 
-def build_system_prompt(language_mode: str = "bn_primary", correction_level: str = "high") -> str:
+def _format_vocabulary_block(custom_vocabulary: str = "") -> str:
+    """Formats optional custom vocabulary / proper-noun hints for prompts."""
+    terms = [t.strip() for t in (custom_vocabulary or "").replace("\n", ",").split(",") if t.strip()]
+    if not terms:
+        return ""
+    joined = ", ".join(terms[:100])
+    return (
+        "\n\nCUSTOM VOCABULARY & PROPER NOUNS:\n"
+        f"Prefer these exact spellings and terms when phonetically matched: {joined}"
+    )
+
+
+def build_system_prompt(
+    language_mode: str = "bn_primary",
+    correction_level: str = "high",
+    custom_vocabulary: str = "",
+) -> str:
     """Combines language/script rules (incl. anti-Hindi) with correction rules."""
     lang_block = LANGUAGE_INSTRUCTIONS.get(language_mode, LANGUAGE_INSTRUCTIONS["bn_primary"])
     corr_block = CORRECTION_INSTRUCTIONS.get(correction_level, CORRECTION_INSTRUCTIONS["high"])
+    vocab_block = _format_vocabulary_block(custom_vocabulary)
     return (
         "You are an ultra-precise, real-time speech-to-text dictation engine for Windows.\n"
         "Your task is to transcribe spoken audio directly into written text for apps like WhatsApp, Discord, Messenger, and Microsoft Office.\n\n"
-        f"{lang_block}\n\n{corr_block}\n\n{STRICT_OUTPUT_SUFFIX}"
+        f"{lang_block}\n\n{corr_block}{vocab_block}\n\n{STRICT_OUTPUT_SUFFIX}"
     )
 
 
@@ -117,12 +134,17 @@ def resolve_translate_target(translator_enabled: bool, language_mode: str) -> Op
     return None
 
 
-def build_translate_prompt(target: str = "en_only", correction_level: str = "high") -> str:
+def build_translate_prompt(
+    target: str = "en_only",
+    correction_level: str = "high",
+    custom_vocabulary: str = "",
+) -> str:
     """Prompt for the post-dictation translation pass (whole phrase in, translated out)."""
     if target not in TRANSLATE_TARGET_NAMES:
         target = "en_only"
     lang_block = LANGUAGE_INSTRUCTIONS.get(target, LANGUAGE_INSTRUCTIONS["bn_only"])
     corr_block = CORRECTION_INSTRUCTIONS.get(correction_level, CORRECTION_INSTRUCTIONS["high"])
+    vocab_block = _format_vocabulary_block(custom_vocabulary)
     return (
         "You are a translation engine for Windows speech-to-text dictation.\n"
         "You receive the FULL finalized dictation AFTER it has ended. The speaker "
@@ -130,11 +152,15 @@ def build_translate_prompt(target: str = "en_only", correction_level: str = "hig
         f"Translate the whole text into {TRANSLATE_TARGET_NAMES[target]}:\n"
         "1. Preserve the speaker's full meaning: no additions, no omissions.\n"
         "2. Fix any language/script mistakes as part of translation.\n\n"
-        f"{lang_block}\n\n{corr_block}\n\n{STRICT_OUTPUT_SUFFIX}"
+        f"{lang_block}\n\n{corr_block}{vocab_block}\n\n{STRICT_OUTPUT_SUFFIX}"
     )
 
 
-def build_rewrite_prompt(language_mode: str = "bn_primary", correction_level: str = "high") -> str:
+def build_rewrite_prompt(
+    language_mode: str = "bn_primary",
+    correction_level: str = "high",
+    custom_vocabulary: str = "",
+) -> str:
     """Prompt for the post-dictation full-phrase rewrite pass.
 
     Unlike the live transcription prompt (which guides streaming audio
@@ -145,6 +171,7 @@ def build_rewrite_prompt(language_mode: str = "bn_primary", correction_level: st
     """
     lang_block = LANGUAGE_INSTRUCTIONS.get(language_mode, LANGUAGE_INSTRUCTIONS["bn_primary"])
     corr_block = CORRECTION_INSTRUCTIONS.get(correction_level, CORRECTION_INSTRUCTIONS["high"])
+    vocab_block = _format_vocabulary_block(custom_vocabulary)
     return (
         "You are a post-dictation rewrite engine for Windows speech-to-text.\n"
         "You receive the FULL finalized phrase AFTER dictation has ended.\n"
@@ -152,7 +179,7 @@ def build_rewrite_prompt(language_mode: str = "bn_primary", correction_level: st
         "1. Move any Hindi/Devanagari words into the correct script per the language rules.\n"
         "2. Fix script mixing word-by-word across the entire sentence (e.g. Bangla words in Latin -> Bengali script).\n"
         "3. Keep the speaker's true meaning: do not add new content, do not drop content.\n\n"
-        f"{lang_block}\n\n{corr_block}\n\n{STRICT_OUTPUT_SUFFIX}"
+        f"{lang_block}\n\n{corr_block}{vocab_block}\n\n{STRICT_OUTPUT_SUFFIX}"
     )
 
 
@@ -213,6 +240,7 @@ class GeminiLiveSession:
         fallback_model: str = "gemini-2.0-flash",
         correction_level: str = "high",
         language_mode: str = "bn_primary",
+        custom_vocabulary: str = "",
         on_text_delta: Optional[Callable[[str], None]] = None,
         on_turn_complete: Optional[Callable[[str], None]] = None,
         on_status_change: Optional[Callable[[str], None]] = None,
@@ -222,6 +250,7 @@ class GeminiLiveSession:
         self.fallback_model = fallback_model
         self.correction_level = correction_level
         self.language_mode = language_mode or "bn_primary"
+        self.custom_vocabulary = custom_vocabulary or ""
         self.on_text_delta = on_text_delta
         self.on_turn_complete = on_turn_complete
         self.on_status_change = on_status_change
@@ -247,7 +276,9 @@ class GeminiLiveSession:
         return model
 
     def _get_system_prompt(self) -> str:
-        return build_system_prompt(self.language_mode, self.correction_level)
+        return build_system_prompt(
+            self.language_mode, self.correction_level, self.custom_vocabulary
+        )
 
     def _get_transcribe_mode(self) -> str:
         return transcribe_mode(self.correction_level)
@@ -538,6 +569,7 @@ class GeminiTranscribeFallback:
         sample_rate: int = 16000,
         correction_level: str = "high",
         language_mode: str = "bn_primary",
+        custom_vocabulary: str = "",
     ) -> str:
         if not pcm_bytes:
             return ""
@@ -559,7 +591,7 @@ class GeminiTranscribeFallback:
         b64_wav = base64.b64encode(wav_data).decode("utf-8")
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{clean_model}:generateContent?key={api_key}"
 
-        prompt = build_system_prompt(language_mode, correction_level)
+        prompt = build_system_prompt(language_mode, correction_level, custom_vocabulary)
 
         payload = {
             "contents": [
@@ -626,12 +658,13 @@ class GeminiRewrite:
         language_mode: str = "bn_primary",
         correction_level: str = "high",
         timeout: int = 12,
+        custom_vocabulary: str = "",
     ) -> str:
         clean = (text or "").strip()
         if not clean or not (api_key or "").strip():
             return clean
 
-        prompt = build_rewrite_prompt(language_mode, correction_level)
+        prompt = build_rewrite_prompt(language_mode, correction_level, custom_vocabulary)
         task = (
             "Rewrite the following dictation result. "
             "Return ONLY the rewritten text:\n" + clean
@@ -649,6 +682,7 @@ class GeminiRewrite:
         target: str = "en_only",
         correction_level: str = "high",
         timeout: int = 12,
+        custom_vocabulary: str = "",
     ) -> str:
         """Translates the whole finalized phrase into a specific language.
 
@@ -662,7 +696,7 @@ class GeminiRewrite:
         if target not in TRANSLATE_TARGETS:
             target = "en_only"
 
-        prompt = build_translate_prompt(target, correction_level)
+        prompt = build_translate_prompt(target, correction_level, custom_vocabulary)
         task = (
             "Translate the following dictation result. "
             "Return ONLY the translated text:\n" + clean

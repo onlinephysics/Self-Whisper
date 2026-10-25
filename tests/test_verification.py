@@ -571,6 +571,80 @@ class TestSelfWhisper(unittest.TestCase):
             self.assertIn("Flash Lite", text)
             self.assertIn("500", text)
             self.assertIn("250K", text)
+            self.assertIn("Privacy note", text)
+        finally:
+            dlg.close()
+
+    def test_24_smart_paste_mode_honored_during_live_session(self):
+        """In smart_paste mode, stream_update skips keystroke diffing and finalize pastes once."""
+        from unittest import mock
+        from self_whisper.input.injector import TextInjector
+
+        inj = TextInjector(mode="smart_paste")
+        with mock.patch("self_whisper.input.injector.release_modifier_keys"):
+            inj.start_live_session(target_hwnd=None)
+
+        with mock.patch.object(inj, "_stream_diff_locked") as diff_mock:
+            inj.stream_update("আমি বাংলায় কথা বলছি")
+            diff_mock.assert_not_called()
+            self.assertEqual(inj.current_streamed, "")
+
+        with mock.patch("self_whisper.input.injector.set_clipboard_text") as clip_mock, \
+             mock.patch("self_whisper.input.injector.send_paste_keys") as paste_mock:
+            inj.finalize_live_session("আমি বাংলায় কথা বলছি।", target_hwnd=None)
+            paste_mock.assert_called_once()
+            self.assertGreaterEqual(clip_mock.call_count, 1)
+
+    def test_25_custom_vocabulary_and_four_language_modes(self):
+        """Custom vocabulary terms are injected into prompts; only the 4 Bangla/English/Detect modes exist."""
+        from self_whisper.transcription import gemini_live as gl
+        from self_whisper.ui.floating_hud import LANGUAGE_BADGES
+
+        self.assertEqual(
+            set(LANGUAGE_BADGES.keys()),
+            {"bn_primary", "bn_only", "en_only", "auto"},
+        )
+        self.assertEqual(set(gl.TRANSLATE_TARGETS), {"bn_only", "en_only"})
+
+        p_sys = gl.build_system_prompt("bn_primary", "high", "SelfStudy, Dhaka, PyQt6")
+        self.assertIn("CUSTOM VOCABULARY & PROPER NOUNS", p_sys)
+        self.assertIn("SelfStudy, Dhaka, PyQt6", p_sys)
+
+        p_rew = gl.build_rewrite_prompt("bn_primary", "high", "SelfStudy")
+        self.assertIn("SelfStudy", p_rew)
+
+        p_tr = gl.build_translate_prompt("en_only", "high", "SelfStudy")
+        self.assertIn("English (Latin script)", p_tr)
+        self.assertIn("SelfStudy", p_tr)
+        self.assertEqual(gl.resolve_translate_target(True, "en_only"), "en_only")
+        self.assertIsNone(gl.resolve_translate_target(True, "es_only"))
+
+    def test_26_startup_helper_and_history_filter(self):
+        """Startup command builder returns a valid command; history filter hides non-matching items."""
+        import os
+        from self_whisper.platform_win.startup import get_launch_command
+        cmd = get_launch_command()
+        self.assertTrue(len(cmd) > 0)
+        self.assertIn("self_whisper", cmd)
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PyQt6.QtWidgets import QApplication
+            from self_whisper.ui.settings_dialog import SettingsDialog
+        except Exception as e:
+            self.skipTest(f"Qt unavailable: {e}")
+        app = QApplication.instance() or QApplication([])
+        self.assertIsNotNone(app)
+        dlg = SettingsDialog()
+        try:
+            dlg.history_list.clear()
+            dlg.history_list.addItem("[2026-10-25 12:00:00] Hello world")
+            dlg.history_list.addItem("[2026-10-25 12:01:00] আমি বাংলায় গান গাই")
+            dlg._filter_history("বাংলায়")
+            self.assertTrue(dlg.history_list.item(0).isHidden())
+            self.assertFalse(dlg.history_list.item(1).isHidden())
+            dlg._filter_history("")
+            self.assertFalse(dlg.history_list.item(0).isHidden())
         finally:
             dlg.close()
 

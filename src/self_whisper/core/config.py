@@ -23,6 +23,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     # text to fix language/script issues across the whole sentence).
     "rewrite_enabled": False,
     "rewrite_model": "gemini-3.5-flash-lite",
+    "custom_vocabulary": "",  # Comma-separated domain terms, names, or jargon
 
     # Translator ("Use Rewrite model also for translation"): input speech is
     # always treated as Bangla+English mixed. Off = explicit transcription in
@@ -39,6 +40,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "hotkey_toggle": "<ctrl>+<shift>+<space>",
     "hotkey_push_to_talk": "<f8>",
     "sound_effects_enabled": True,
+    "launch_at_startup": False,
 
     # Text Injection
     # Options: "typewriter" (Real-time live typing with in-place diff editing), "smart_paste"
@@ -61,7 +63,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "hud_x": None,
     "hud_y": None,
     "auto_hide_hud": False,      # If True, HUD only shows while recording, hides when stopped
-    "show_preview_text": False,
+    "show_preview_text": True,   # Show live transcript preview bubble above floating HUD
     "auto_hide_delay_s": 5.0,
 }
 

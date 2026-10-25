@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import QSystemTrayIcon, QMenu
 
 
 def create_tray_pixmap(is_active: bool = False) -> QPixmap:
-    """Generates a high-DPI custom tray icon dynamically (gradient disc + mic)."""
+    """Generates a high-DPI custom tray icon dynamically (minimalist dark-gray gradient disc + mic)."""
     from PyQt6.QtGui import QLinearGradient
     pixmap = QPixmap(64, 64)
     pixmap.fill(QColor(0, 0, 0, 0))
@@ -19,21 +19,23 @@ def create_tray_pixmap(is_active: bool = False) -> QPixmap:
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
     # Background gradient circle
-    top = QColor("#F87171") if is_active else QColor("#38BDF7")
-    bottom = QColor("#DC2626") if is_active else QColor("#0284C7")
+    top = QColor("#f87171") if is_active else QColor("#27272a")
+    bottom = QColor("#dc2626") if is_active else QColor("#09090b")
     grad = QLinearGradient(4, 4, 60, 60)
     grad.setColorAt(0.0, top)
     grad.setColorAt(1.0, bottom)
     painter.setBrush(QBrush(grad))
-    painter.setPen(Qt.PenStyle.NoPen)
+    border_col = QColor("#ef4444") if is_active else QColor("#3f3f46")
+    painter.setPen(QPen(border_col, 2))
     painter.drawEllipse(4, 4, 56, 56)
 
     # Inner mic silhouette
-    painter.setBrush(QBrush(QColor("#FFFFFF")))
+    painter.setBrush(QBrush(QColor("#FAFAFA")))
+    painter.setPen(Qt.PenStyle.NoPen)
     # Mic capsule
     painter.drawRoundedRect(25, 16, 14, 24, 7, 7)
     # Mic stand arch
-    pen = QPen(QColor("#FFFFFF"), 3)
+    pen = QPen(QColor("#FAFAFA"), 3)
     painter.setPen(pen)
     painter.setBrush(Qt.BrushStyle.NoBrush)
     painter.drawArc(20, 24, 24, 20, 0, -180 * 16)
@@ -52,6 +54,7 @@ class SelfWhisperTray(QSystemTrayIcon):
     toggle_requested = pyqtSignal()
     settings_requested = pyqtSignal()
     toggle_hud_requested = pyqtSignal()
+    copy_last_requested = pyqtSignal()
     exit_requested = pyqtSignal()
     language_changed = pyqtSignal(str)
 
@@ -64,6 +67,7 @@ class SelfWhisperTray(QSystemTrayIcon):
         self.setIcon(self.normal_icon)
         self.setToolTip("Self-Whisper: Gemini Live Speech-to-Text")
 
+        self._lang_actions = {}
         self._create_menu()
         self.activated.connect(self._on_activated)
 
@@ -71,19 +75,24 @@ class SelfWhisperTray(QSystemTrayIcon):
         menu = QMenu()
         menu.setStyleSheet("""
             QMenu {
-                background-color: #1E2235;
-                color: #F8FAFC;
-                border: 1px solid #334155;
+                background-color: #09090b;
+                color: #fafafa;
+                border: 1px solid #27272a;
                 border-radius: 8px;
                 padding: 4px;
             }
             QMenu::item {
                 padding: 6px 20px;
-                border-radius: 4px;
+                border-radius: 5px;
             }
             QMenu::item:selected {
-                background-color: #0284C7;
-                color: #FFFFFF;
+                background-color: #27272a;
+                color: #ffffff;
+            }
+            QMenu::separator {
+                height: 1px;
+                background: #1f1f23;
+                margin: 4px 6px;
             }
         """)
 
@@ -92,6 +101,9 @@ class SelfWhisperTray(QSystemTrayIcon):
 
         self.hud_action = menu.addAction("Toggle Floating Bar")
         self.hud_action.triggered.connect(self.toggle_hud_requested.emit)
+
+        self.copy_last_action = menu.addAction("Copy Last Dictation")
+        self.copy_last_action.triggered.connect(self.copy_last_requested.emit)
 
         menu.addSeparator()
 
@@ -102,10 +114,16 @@ class SelfWhisperTray(QSystemTrayIcon):
         self.action_en_only = lang_menu.addAction("English only")
         self.action_auto = lang_menu.addAction("Auto detect")
 
-        self.action_bn_primary.triggered.connect(lambda: self.language_changed.emit("bn_primary"))
-        self.action_bn_only.triggered.connect(lambda: self.language_changed.emit("bn_only"))
-        self.action_en_only.triggered.connect(lambda: self.language_changed.emit("en_only"))
-        self.action_auto.triggered.connect(lambda: self.language_changed.emit("auto"))
+        self._lang_actions = {
+            "bn_primary": self.action_bn_primary,
+            "bn_only": self.action_bn_only,
+            "en_only": self.action_en_only,
+            "auto": self.action_auto,
+        }
+        for mode, act in self._lang_actions.items():
+            act.setCheckable(True)
+            act.triggered.connect(lambda _c=False, m=mode: self.language_changed.emit(m))
+        self.set_language_mode("bn_primary")
 
         menu.addSeparator()
 
@@ -116,6 +134,10 @@ class SelfWhisperTray(QSystemTrayIcon):
         exit_action.triggered.connect(self.exit_requested.emit)
 
         self.setContextMenu(menu)
+
+    def set_language_mode(self, lang_mode: str):
+        for mode, act in self._lang_actions.items():
+            act.setChecked(mode == lang_mode)
 
     def show_running_notice(self):
         """One-line hint so users can find the Exit entry (tray overflow included)."""

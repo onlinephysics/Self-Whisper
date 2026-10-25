@@ -170,12 +170,14 @@ class TextInjector:
         Calculates diff with previously streamed text.
         If the model corrected earlier words, backspaces the revised part.
         Then types newly spoken characters directly into the application's textbox.
+        In 'smart_paste' mode, live keystroke streaming is skipped so the entire
+        finalized phrase is pasted cleanly once at the end of dictation.
         """
-        if not new_text or not self._session_active:
+        if not new_text or not self._session_active or self.mode == "smart_paste":
             return
 
         with self._lock:
-            if not self._session_active:
+            if not self._session_active or self.mode == "smart_paste":
                 return
 
             active_hwnd = target_hwnd or self.target_hwnd
@@ -209,6 +211,19 @@ class TextInjector:
 
             if final_text:
                 clean_final = unicodedata.normalize("NFC", final_text.strip())
+                if self.mode == "smart_paste" and not self.current_streamed:
+                    # Block paste mode: paste the entire finalized phrase + trailing space at once
+                    paste_payload = clean_final if clean_final.endswith((" ", "\n")) else (clean_final + " ")
+                    set_clipboard_text(paste_payload)
+                    time.sleep(0.03)
+                    send_paste_keys()
+                    # Keep clean text (without extra space) on clipboard for user convenience
+                    time.sleep(0.04)
+                    set_clipboard_text(clean_final)
+                    self.current_streamed = ""
+                    self.target_hwnd = None
+                    return
+
                 # If nothing was streamed live yet, type it directly
                 if not self.current_streamed:
                     release_modifier_keys()
