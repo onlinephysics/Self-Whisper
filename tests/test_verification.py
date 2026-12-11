@@ -1554,12 +1554,15 @@ class TestSelfWhisper(unittest.TestCase):
             dlg.grab()  # polish layouts even when hidden
             app.processEvents()
 
-            # Frameless (custom titlebar), with styled min/close controls.
+            # Frameless (custom titlebar): squircle close only, no minimize.
             self.assertTrue(dlg.windowFlags() & Qt.WindowType.FramelessWindowHint)
             close_btn = dlg.findChild(QPushButton, "WindowCloseBtn")
-            min_btn = dlg.findChild(QPushButton, "WindowMinBtn")
             self.assertIsNotNone(close_btn)
-            self.assertIsNotNone(min_btn)
+            self.assertIsNone(dlg.findChild(QPushButton, "WindowMinBtn"))
+            self.assertEqual((close_btn.width(), close_btn.height()), (30, 30))
+            self.assertFalse(close_btn.icon().isNull())
+            self.assertIn("QPushButton#WindowCloseBtn", dlg.styleSheet())
+            self.assertIn("border-radius: 10px", dlg.styleSheet())
 
             # Dragging from the header strip moves the window by the delta.
             header_center = dlg.header_widget.mapToGlobal(dlg.header_widget.rect().center())
@@ -1631,6 +1634,68 @@ class TestSelfWhisper(unittest.TestCase):
                 app.sendEvent(combo, event)
                 self.assertEqual(combo.currentIndex(), index_before)
                 self.assertFalse(event.isAccepted())
+        finally:
+            dlg.close()
+
+    def test_51_combo_no_focus_or_cursor_until_clicked(self):
+        """Combos take focus (and show a text cursor) only on genuine focus."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PyQt6.QtCore import QPoint, QPointF, Qt
+            from PyQt6.QtGui import QWheelEvent
+            from PyQt6.QtWidgets import QApplication
+            from self_whisper.ui.settings_dialog import SettingsDialog, _NoWheelComboBox
+
+            app = QApplication.instance() or QApplication([])
+            self.assertIsNotNone(app)
+            dlg = SettingsDialog()
+        except Exception as e:
+            self.skipTest(f"Cannot build dialog headless: {e}")
+            return
+        try:
+            dlg.resize(700, 600)
+            dlg.grab()  # polish layouts even when hidden
+            app.processEvents()
+
+            combos = (
+                dlg.preset_combo, dlg.preview_model_combo, dlg.output_model_combo,
+                dlg.correct_combo, dlg.rewrite_model_combo, dlg.tone_combo,
+                dlg.device_combo, dlg.vad_silence_combo,
+            )
+            for combo in combos:
+                self.assertIsInstance(combo, _NoWheelComboBox)
+                self.assertEqual(combo.focusPolicy(), Qt.FocusPolicy.ClickFocus)
+
+            combo = dlg.preview_model_combo
+            combo.setCurrentIndex(1)
+            app.processEvents()
+            line_edit = combo.lineEdit()
+            self.assertIsNotNone(line_edit)
+            self.assertFalse(combo.hasFocus())
+            self.assertEqual(line_edit.property("cursorWidth"), 0)
+
+            # Wheel over the combo AND over its text field: no focus, no
+            # cursor, no value change (the page scroll area takes the event).
+            global_pos = combo.mapToGlobal(combo.rect().center())
+            for target in (combo, line_edit):
+                event = QWheelEvent(
+                    QPointF(0, 0), QPointF(global_pos),
+                    QPoint(0, 0), QPoint(0, -120),
+                    Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                    Qt.ScrollPhase.NoScrollPhase, False,
+                )
+                app.sendEvent(target, event)
+                self.assertFalse(combo.hasFocus())
+                self.assertFalse(line_edit.hasFocus())
+                self.assertEqual(line_edit.property("cursorWidth"), 0)
+                self.assertEqual(combo.currentIndex(), 1)
+
+            # Genuine focus (a click in the real UI) shows the cursor again;
+            # clearing focus hides it.
+            combo.setFocus()
+            self.assertEqual(line_edit.property("cursorWidth"), 1)
+            combo.clearFocus()
+            self.assertEqual(line_edit.property("cursorWidth"), 0)
         finally:
             dlg.close()
 

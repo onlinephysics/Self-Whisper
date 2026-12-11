@@ -9,7 +9,7 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QEvent, QPoint, QRect, pyqtSignal, QPointF, QUrl
+from PyQt6.QtCore import Qt, QEvent, QPoint, QRect, QSize, pyqtSignal, QPointF, QUrl
 from PyQt6.QtGui import QDesktopServices, QIcon, QPixmap, QPainter, QColor, QBrush, QPen, QPalette, QCursor
 from PyQt6.QtWidgets import (
     QDialog,
@@ -86,6 +86,34 @@ def create_mic_pixmap(size: int = 22, bg: str = "#27272a") -> QPixmap:
     return pixmap
 
 
+def create_close_pixmap(size: int = 30) -> QPixmap:
+    """Bold \u2715 glyph for the titlebar close button.
+
+    Drawn at 2x physical resolution (logical stroke ~2.2px, round caps,
+    light ``#fafafa`` on transparent) and tagged with a devicePixelRatio
+    of 2, so it stays crisp at larger display scales. Painting is done in
+    physical coordinates before the ratio is set.
+    """
+    scale = 2
+    physical = size * scale
+    pixmap = QPixmap(physical, physical)
+    pixmap.fill(QColor(0, 0, 0, 0))
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pen = QPen(QColor("#fafafa"), 2.2 * scale)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    lo = size * 0.32 * scale
+    hi = (size - size * 0.32) * scale
+    p.drawLine(QPointF(lo, lo), QPointF(hi, hi))
+    p.drawLine(QPointF(hi, lo), QPointF(lo, hi))
+    p.end()
+    pixmap.setDevicePixelRatio(scale)
+    return pixmap
+
+
 def _indicator_image_path(kind: str) -> str:
     """Renders a checkmark/dot PNG for stylesheet checkbox/radio indicators.
 
@@ -121,7 +149,56 @@ def _indicator_image_path(kind: str) -> str:
 class _NoWheelComboBox(QComboBox):
     """Combo box that ignores wheel events while its popup is closed, so the
     wheel scrolls the surrounding page instead of changing the selection.
-    With the popup open, wheel behaviour is the default (scrolls the list)."""
+    With the popup open, wheel behaviour is the default (scrolls the list).
+
+    Focus is click-only, and an editable combo's text cursor stays hidden
+    until the combo genuinely has focus: hover/wheel must never show the
+    focused border or a blinking caret in the text field."""
+
+    def _set_line_edit_cursor_width(self, width):
+        line_edit = self.lineEdit()
+        if line_edit is None:
+            return
+        # Qt 6 QLineEdit has no cursorWidth/setCursorWidth (that API exists
+        # only on QTextEdit/QPlainTextEdit in Qt 6), so guard the real setter
+        # for bindings that provide it and always record the intended width
+        # as a dynamic property. The caret itself only paints under focus,
+        # so ClickFocus above is what keeps it hidden on hover/wheel.
+        setter = getattr(line_edit, "setCursorWidth", None)
+        if callable(setter):
+            setter(width)
+        line_edit.setProperty("cursorWidth", width)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self._set_line_edit_cursor_width(0)
+
+    def setEditable(self, editable):
+        super().setEditable(editable)
+        # Qt creates the line edit when a combo becomes editable -- which in
+        # this dialog happens after construction -- so hide its caret here
+        # too (unless the combo already genuinely has focus).
+        self._set_line_edit_cursor_width(1 if self.hasFocus() else 0)
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self._set_line_edit_cursor_width(1)
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self._set_line_edit_cursor_width(0)
+
+    def setFocus(self, reason=Qt.FocusReason.OtherFocusReason):
+        super().setFocus(reason)
+        # A programmatic setFocus() on a hidden (not yet shown) widget does
+        # not deliver focusInEvent, so sync the caret state here as well;
+        # on a visible widget this simply repeats focusInEvent's update.
+        self._set_line_edit_cursor_width(1)
+
+    def clearFocus(self):
+        super().clearFocus()
+        self._set_line_edit_cursor_width(0)
 
     def wheelEvent(self, event):
         if not self.view().isVisible():
@@ -402,7 +479,6 @@ class SettingsDialog(QDialog):
         self._resize_start_geometry = QRect()
         self._resize_start_rect = QRect()
         self.header_widget = None
-        self.window_min_btn = None
         self.window_close_btn = None
 
         self._test_audio_engine = None
@@ -622,24 +698,19 @@ class SettingsDialog(QDialog):
                 border-color: #52525b;
                 color: #fafafa;
             }
-            QPushButton#WindowMinBtn, QPushButton#WindowCloseBtn {
-                background-color: #141417;
-                border: 1px solid transparent;
-                border-radius: 0px;
-                color: #a1a1aa;
+            QPushButton#WindowCloseBtn {
+                background-color: #1c1c20;
+                border: 1px solid #333338;
+                border-radius: 10px;
                 padding: 0px;
-                font-size: 12px;
-                font-weight: 500;
-            }
-            QPushButton#WindowMinBtn:hover {
-                background-color: #27272a;
-                border: 1px solid transparent;
-                color: #ffffff;
             }
             QPushButton#WindowCloseBtn:hover {
                 background-color: #dc2626;
-                border: 1px solid transparent;
-                color: #ffffff;
+                border-color: #dc2626;
+            }
+            QPushButton#WindowCloseBtn:pressed {
+                background-color: #991b1b;
+                border-color: #991b1b;
             }
             QProgressBar {
                 background-color: #09090b;
@@ -911,7 +982,7 @@ class SettingsDialog(QDialog):
 
     def _header_button_widgets(self):
         buttons = []
-        for attr in ("site_btn", "window_min_btn", "window_close_btn"):
+        for attr in ("site_btn", "window_close_btn"):
             btn = getattr(self, attr, None)
             if btn is not None:
                 buttons.append(btn)
@@ -1236,21 +1307,14 @@ class SettingsDialog(QDialog):
         self.site_btn.clicked.connect(self._open_selfstudy_site)
         header_layout.addWidget(self.site_btn)
 
-        self.window_min_btn = QPushButton("\u2013", header_widget)
-        self.window_min_btn.setObjectName("WindowMinBtn")
-        self.window_min_btn.setFixedSize(34, 26)
-        self.window_min_btn.setToolTip("Minimize")
-        self.window_min_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.window_min_btn.clicked.connect(self.showMinimized)
-        header_layout.addWidget(self.window_min_btn)
-        self.minimize_btn = self.window_min_btn
-        self.min_btn = self.window_min_btn
-
-        self.window_close_btn = QPushButton("\u00d7", header_widget)
+        self.window_close_btn = QPushButton("", header_widget)
         self.window_close_btn.setObjectName("WindowCloseBtn")
-        self.window_close_btn.setFixedSize(34, 26)
+        self.window_close_btn.setFixedSize(30, 30)
+        self.window_close_btn.setIcon(QIcon(create_close_pixmap(30)))
+        self.window_close_btn.setIconSize(QSize(30, 30))
         self.window_close_btn.setToolTip("Close")
         self.window_close_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.window_close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.window_close_btn.clicked.connect(self.close)
         header_layout.addWidget(self.window_close_btn)
         self.close_btn = self.window_close_btn
