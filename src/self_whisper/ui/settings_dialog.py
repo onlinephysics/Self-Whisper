@@ -36,6 +36,7 @@ from PyQt6.QtWidgets import (
 )
 
 from self_whisper.core.config import config
+from self_whisper.core.fonts import ensure_bengali_font
 from self_whisper.audio.capture import list_input_devices, AudioCaptureEngine
 from self_whisper.transcription.gemini_live import (
     MODEL_PRESETS,
@@ -457,6 +458,7 @@ class SettingsDialog(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        ensure_bengali_font()
         self.setWindowTitle("Self-Whisper Settings")
         self.resize(700, 600)
         self.setMinimumSize(640, 480)
@@ -569,6 +571,7 @@ class SettingsDialog(QDialog):
                 color: #fafafa;
                 padding: 7px 11px;
                 font-size: 12px;
+                font-family: 'Tiro Bangla', 'Segoe UI', 'Nirmala UI', sans-serif;
             }
             QLineEdit:focus {
                 border-color: #71717a;

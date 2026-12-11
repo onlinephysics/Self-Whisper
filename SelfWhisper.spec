@@ -22,7 +22,7 @@ a = Analysis(
     ["src/self_whisper/app.py"],
     pathex=[os.path.join(SPEC_DIR, "src")],
     binaries=[],
-    datas=sounddevice_datas,
+    datas=sounddevice_datas + [(os.path.join(SPEC_DIR, "src", "self_whisper", "assets", "fonts"), os.path.join("self_whisper", "assets", "fonts"))],
     hiddenimports=[
         "keyring.backends.Windows",
         "keyring.backends.fail",

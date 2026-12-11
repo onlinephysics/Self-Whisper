@@ -20,6 +20,7 @@ from PyQt6.QtCore import QObject, Qt, pyqtSignal, QTimer
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from self_whisper.core.config import config
+from self_whisper.core.fonts import ensure_bengali_font
 from self_whisper.core.log_store import install as install_log_store, log, log_dictation
 from self_whisper.platform_win.single_instance import SingleInstanceGuard
 from self_whisper.audio.vad import SilenceDetector
@@ -100,6 +101,7 @@ class SelfWhisperApp:
 
     def __init__(self, qapp: QApplication):
         self.qapp = qapp
+        ensure_bengali_font()
         self.signals = AppSignals()
 
         # State tracking

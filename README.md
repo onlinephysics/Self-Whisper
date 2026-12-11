@@ -161,3 +161,5 @@ CI runs the compile check + test suite on every push/PR (`.github/workflows/ci.y
 
 ## License
 MIT License
+
+Bengali UI text is set in Tiro Bangla (SIL Open Font License 1.1, © The Indigo Project Authors) — see `src/self_whisper/assets/fonts/OFL.txt`.

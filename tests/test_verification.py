@@ -1758,6 +1758,64 @@ class TestSelfWhisper(unittest.TestCase):
         finally:
             dlg.close()
 
+    def test_53_bundled_tiro_bangla_font(self):
+        """Tiro Bangla is bundled (OFL), registered, and first in QLineEdit stack."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from pathlib import Path
+
+            from PyQt6.QtCore import QChar
+            from PyQt6.QtGui import QFontDatabase
+            from PyQt6.QtWidgets import QApplication
+            from self_whisper.core import fonts as fonts_mod
+            from self_whisper.ui.settings_dialog import SettingsDialog
+
+            app = QApplication.instance() or QApplication([])
+            self.assertIsNotNone(app)
+        except Exception as e:
+            self.skipTest(f"Cannot build Qt app headless: {e}")
+            return
+
+        # Bundled assets exist next to the license text.
+        font_path = fonts_mod._font_path()
+        self.assertIsNotNone(font_path)
+        self.assertTrue(Path(font_path).exists())
+        ofl_path = Path(font_path).with_name("OFL.txt")
+        self.assertTrue(ofl_path.exists())
+        self.assertIn("SIL OPEN FONT LICENSE", ofl_path.read_text(encoding="utf-8"))
+
+        # Registration is idempotent and makes the family available.
+        # (addApplicationFont fonts need not appear in QFontDatabase.families()
+        # on the Windows platform, so assert font resolution instead.)
+        self.assertTrue(fonts_mod.ensure_bengali_font())
+        self.assertTrue(fonts_mod.ensure_bengali_font())
+        from PyQt6.QtGui import QFont, QFontInfo
+
+        self.assertEqual(QFontInfo(QFont("Tiro Bangla")).family(), "Tiro Bangla")
+        self.assertEqual(
+            QFontDatabase.applicationFallbackFontFamilies(QChar.Script.Script_Bengali),
+            ["Tiro Bangla"],
+        )
+
+        try:
+            dlg = SettingsDialog()
+        except Exception as e:
+            self.skipTest(f"Cannot build dialog headless: {e}")
+            return
+        try:
+            # Entry fields put Tiro Bangla first (its র-ফলা stays legible at
+            # UI size); labels/combos keep their Segoe-first stacks.
+            self.assertIn(
+                "font-family: 'Tiro Bangla', 'Segoe UI', 'Nirmala UI', sans-serif",
+                dlg.styleSheet(),
+            )
+            self.assertIn(
+                "font-family: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', 'Nirmala UI'",
+                dlg.styleSheet(),
+            )
+        finally:
+            dlg.close()
+
 
 if __name__ == "__main__":
     unittest.main()
