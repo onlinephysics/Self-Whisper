@@ -1003,6 +1003,79 @@ class TestSelfWhisper(unittest.TestCase):
             ["POST", "POST", "GET", "POST", "DELETE"],
         )
 
+    def test_39_log_lines_recorded_once(self):
+        """log()/prints/dictations enter the store exactly once (no twin lines)."""
+        from self_whisper.core import log_store
+
+        log_store.install()  # idempotent; the real app calls this at startup
+
+        def count(marker):
+            return sum(1 for ln in log_store.get_app_lines() if marker in ln)
+
+        marker = "zz-unique-log-marker-39"
+        before = count(marker)
+        log_store.log(marker)
+        self.assertEqual(count(marker), before + 1)
+        self.assertEqual(count(f"selfwhisper: {marker}"), 0)
+
+        before = count(marker)
+        print(marker)
+        self.assertEqual(count(marker), before + 1)
+
+        dict_marker = "zz-unique-dictation-39"
+        before = count(dict_marker)
+        log_store.log_dictation(dict_marker)
+        self.assertEqual(count(f"Dictated: {dict_marker}"), before + 1)
+
+    def test_40_settings_menu_consistency(self):
+        """Menu fixes: literal tab &, scoped header/footer, visible Save, no clip."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PyQt6.QtWidgets import QApplication, QScrollArea, QWidget
+            from self_whisper.ui.settings_dialog import SettingsDialog
+
+            app = QApplication.instance() or QApplication([])
+            self.assertIsNotNone(app)
+            dlg = SettingsDialog()
+        except Exception as e:
+            self.skipTest(f"Cannot build dialog headless: {e}")
+            return
+        try:
+            sheet = dlg.styleSheet()
+            # Header/footer strip styles are objectName-scoped (no cascade
+            # of border/background onto every child widget).
+            header = dlg.findChild(QWidget, "SettingsHeader")
+            footer = dlg.findChild(QWidget, "SettingsFooter")
+            self.assertIsNotNone(header)
+            self.assertIsNotNone(footer)
+            self.assertIn("QWidget#SettingsHeader", header.styleSheet())
+            self.assertIn("QWidget#SettingsFooter", footer.styleSheet())
+            # Primary (Save) button: solid light background, dark text.
+            self.assertIn("QPushButton#PrimaryBtn", sheet)
+            # Checked indicators render a real glyph image, not a solid block.
+            self.assertIn("selfwhisper-check-indicator.png", sheet)
+            self.assertIn("selfwhisper-radio-indicator.png", sheet)
+            # The & in "Language & Voice" is escaped for Qt's mnemonic handling.
+            self.assertIn("&", dlg.tabs.tabText(1))
+
+            # At minimum dialog size the mic row buttons stay inside the
+            # visible tab viewport (previously Test Mic was clipped off).
+            dlg.resize(640, 480)
+            if app.platformName() == "offscreen":
+                dlg.show()
+            dlg.tabs.setCurrentIndex(2)
+            app.processEvents()
+            dlg.grab()  # polish layouts even when the dialog is hidden
+            app.processEvents()
+            mic_page = dlg.tabs.widget(2)
+            page = mic_page.widget() if isinstance(mic_page, QScrollArea) else mic_page
+            self.assertLessEqual(
+                dlg.test_mic_btn.x() + dlg.test_mic_btn.width(), page.width() + 2,
+                "Test Mic button must not overflow the mic tab at minimum size",
+            )
+        finally:
+            dlg.close()
+
 
 if __name__ == "__main__":
     unittest.main()

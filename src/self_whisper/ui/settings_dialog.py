@@ -5,8 +5,11 @@ Tabbed layout (no scrolling): Connection / Language / Microphone / Shortcuts / L
 """
 
 import json
+import tempfile
 import urllib.request
-from PyQt6.QtCore import Qt, pyqtSignal, QUrl
+from pathlib import Path
+
+from PyQt6.QtCore import Qt, pyqtSignal, QPointF, QUrl
 from PyQt6.QtGui import QDesktopServices, QIcon, QPixmap, QPainter, QColor, QBrush, QPen, QPalette
 from PyQt6.QtWidgets import (
     QDialog,
@@ -24,6 +27,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QCheckBox,
     QProgressBar,
+    QSizePolicy,
     QTabWidget,
     QPlainTextEdit,
     QListWidget,
@@ -73,6 +77,38 @@ def create_mic_pixmap(size: int = 22, bg: str = "#27272a") -> QPixmap:
     return pixmap
 
 
+def _indicator_image_path(kind: str) -> str:
+    """Renders a checkmark/dot PNG for stylesheet checkbox/radio indicators.
+
+    Qt stylesheets cannot draw a glyph by themselves, so a checked indicator
+    with only a background change renders as a solid block. These tiny PNGs
+    (dark glyph for the light checked box) are generated once per process
+    into the temp dir and referenced from the dialog stylesheet.
+    """
+    path = Path(tempfile.gettempdir()) / f"selfwhisper-{kind}-indicator.png"
+    if path.exists():
+        return path.as_posix()
+    pixmap = QPixmap(16, 16)
+    pixmap.fill(QColor(0, 0, 0, 0))
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    if kind == "check":
+        pen = QPen(QColor("#111113"))
+        pen.setWidthF(2.2)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPolyline([QPointF(3.0, 8.6), QPointF(6.6, 12.2), QPointF(13.2, 4.2)])
+    else:  # radio dot
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(QColor("#111113")))
+        p.drawEllipse(4, 4, 8, 8)
+    p.end()
+    pixmap.save(str(path), "PNG")
+    return path.as_posix()
+
+
 class SettingsDialog(QDialog):
     settings_saved = pyqtSignal()
     hud_reset_requested = pyqtSignal()
@@ -82,8 +118,8 @@ class SettingsDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Self-Whisper Settings")
-        self.resize(660, 560)
-        self.setMinimumSize(620, 460)
+        self.resize(700, 600)
+        self.setMinimumSize(640, 480)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
 
         self._test_audio_engine = None
@@ -97,40 +133,45 @@ class SettingsDialog(QDialog):
         self._load_logs()
 
     def _init_styling(self):
-        self.setStyleSheet("""
+        # NOTE: header/footer strip styles use objectName-scoped selectors
+        # (see _init_ui). An unscoped stylesheet on a container cascades its
+        # border/background onto every child widget (stray underlines,
+        # a dark footer gradient washing out the primary Save button).
+        sheet = """
             QDialog {
                 background-color: #09090b;
                 color: #fafafa;
                 font-family: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', Arial, sans-serif;
             }
             QTabWidget::pane {
-                background-color: #09090b;
-                border: 1px solid #27272a;
-                border-radius: 10px;
-                padding: 6px;
+                background-color: transparent;
+                border: none;
+                padding: 0;
+            }
+            QTabBar {
+                background: transparent;
+                border: none;
             }
             QTabBar::tab {
-                background-color: #09090b;
+                background-color: transparent;
                 color: #a1a1aa;
-                border: 1px solid #18181b;
-                border-bottom: none;
-                border-top-left-radius: 7px;
-                border-top-right-radius: 7px;
-                padding: 7px 14px;
-                margin-right: 4px;
+                border: 1px solid transparent;
+                border-radius: 8px;
+                min-width: 88px;
+                padding: 8px 12px;
+                margin-right: 6px;
                 font-size: 12px;
                 font-weight: 500;
             }
             QTabBar::tab:selected {
-                background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #27272a, stop:1 #18181b);
+                background-color: #1e1e22;
                 color: #fafafa;
-                border-color: #3f3f46;
+                border-color: #333338;
                 font-weight: 600;
             }
             QTabBar::tab:hover:!selected {
-                background-color: #18181b;
+                background-color: #141417;
                 color: #e4e4e7;
-                border-color: #27272a;
             }
             QFrame.selfui-card {
                 background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #141417, stop:1 #0d0d10);
@@ -163,7 +204,7 @@ class SettingsDialog(QDialog):
                 border: 1px solid #27272a;
                 border-radius: 7px;
                 color: #fafafa;
-                padding: 6px 10px;
+                padding: 7px 12px;
                 font-size: 12px;
             }
             QComboBox:focus {
@@ -185,33 +226,41 @@ class SettingsDialog(QDialog):
                 background: transparent;
             }
             QCheckBox::indicator {
-                width: 15px;
-                height: 15px;
-                border: 1px solid #3f3f46;
+                width: 16px;
+                height: 16px;
+                border: 1px solid #52525b;
                 border-radius: 4px;
-                background: #09090b;
+                background: #101012;
+            }
+            QCheckBox::indicator:hover {
+                border-color: #71717a;
             }
             QCheckBox::indicator:checked {
-                background-color: #fafafa;
-                border-color: #fafafa;
+                background-color: #e4e4e7;
+                border-color: #e4e4e7;
+                image: url(__CHECK_IMG__);
             }
             QRadioButton::indicator {
-                width: 15px;
-                height: 15px;
-                border: 1px solid #3f3f46;
+                width: 16px;
+                height: 16px;
+                border: 1px solid #52525b;
                 border-radius: 8px;
-                background: #09090b;
+                background: #101012;
+            }
+            QRadioButton::indicator:hover {
+                border-color: #71717a;
             }
             QRadioButton::indicator:checked {
-                background-color: #fafafa;
-                border-color: #fafafa;
+                background-color: #e4e4e7;
+                border-color: #e4e4e7;
+                image: url(__RADIO_IMG__);
             }
             QPushButton {
                 background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #1c1c20, stop:1 #121215);
                 border: 1px solid #27272a;
                 border-radius: 7px;
                 color: #e4e4e7;
-                padding: 7px 14px;
+                padding: 7px 12px;
                 font-size: 12px;
                 font-weight: 500;
             }
@@ -221,22 +270,27 @@ class SettingsDialog(QDialog):
                 color: #ffffff;
             }
             QPushButton#PrimaryBtn {
-                background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #ffffff, stop:1 #e4e4e7);
-                border: 1px solid #ffffff;
-                color: #09090b;
+                background-color: #fafafa;
+                border: 1px solid #fafafa;
+                color: #111113;
                 font-weight: 600;
-                padding: 8px 20px;
+                padding: 7px 20px;
             }
             QPushButton#PrimaryBtn:hover {
                 background-color: #d4d4d8;
                 border-color: #d4d4d8;
-                color: #09090b;
+                color: #111113;
+            }
+            QPushButton#PrimaryBtn:pressed {
+                background-color: #a1a1aa;
+                border-color: #a1a1aa;
+                color: #111113;
             }
             QPushButton#ActionBtn {
                 background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #27272a, stop:1 #18181b);
                 border: 1px solid #3f3f46;
                 color: #fafafa;
-                padding: 6px 12px;
+                padding: 7px 12px;
                 font-weight: 600;
             }
             QPushButton#ActionBtn:hover {
@@ -303,18 +357,44 @@ class SettingsDialog(QDialog):
             QScrollArea QScrollBar::sub-page:vertical {
                 background: none;
             }
-        """)
+        """
+        sheet = sheet.replace("__CHECK_IMG__", _indicator_image_path("check"))
+        sheet = sheet.replace("__RADIO_IMG__", _indicator_image_path("radio"))
+        self.setStyleSheet(sheet)
 
     def _create_card(self, title: str, parent: QWidget) -> tuple[QFrame, QVBoxLayout]:
         card = QFrame(parent)
         card.setProperty("class", "selfui-card")
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(16, 12, 16, 14)
-        card_layout.setSpacing(8)
+        card_layout.setContentsMargins(18, 14, 18, 16)
+        card_layout.setSpacing(10)
         header = QLabel(title, card)
         header.setStyleSheet("color: #fafafa; font-size: 12px; font-weight: 600; letter-spacing: 0.2px;")
         card_layout.addWidget(header)
         return card, card_layout
+
+    @staticmethod
+    def _row_label(text: str, parent: QWidget) -> QLabel:
+        """Field label in the shared fixed-width, right-aligned column."""
+        label = QLabel(text, parent)
+        label.setFixedWidth(112)
+        label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        return label
+
+    @staticmethod
+    def _compact_combo(combo: QComboBox, min_contents: int = 12) -> QComboBox:
+        """Stops a combo's minimum width ballooning to its longest item.
+
+        Without this, long device/model names force the whole tab page wider
+        than the dialog (clipped buttons; the scroll area hides overflow).
+        """
+        combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        combo.setMinimumContentsLength(min_contents)
+        combo.setMinimumWidth(0)
+        combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        return combo
 
     def _open_selfstudy_site(self):
         QDesktopServices.openUrl(QUrl("https://www.selfstudy.xyz"))
@@ -325,11 +405,15 @@ class SettingsDialog(QDialog):
         main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(0)
 
-        # Header
+        # Header (objectName-scoped so the strip style cannot cascade its
+        # border/background onto child labels and buttons)
         header_widget = QWidget(self)
+        header_widget.setObjectName("SettingsHeader")
         header_widget.setStyleSheet(
-            "background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #141417, stop:1 #09090b); "
-            "border-bottom: 1px solid #27272a;"
+            "QWidget#SettingsHeader {"
+            " background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #141417, stop:1 #09090b);"
+            " border-bottom: 1px solid #27272a;"
+            " }"
         )
         header_layout = QHBoxLayout(header_widget)
         header_layout.setContentsMargins(18, 12, 18, 12)
@@ -358,9 +442,10 @@ class SettingsDialog(QDialog):
 
         # Tabs (pages scroll internally; header + footer stay fixed)
         self.tabs = QTabWidget(self)
+        self.tabs.setDocumentMode(True)
         tab_wrap = QWidget(self)
         tab_wrap_layout = QVBoxLayout(tab_wrap)
-        tab_wrap_layout.setContentsMargins(14, 10, 14, 10)
+        tab_wrap_layout.setContentsMargins(12, 8, 12, 8)
         tab_wrap_layout.addWidget(self.tabs)
         main_layout.addWidget(tab_wrap, 1)
 
@@ -371,11 +456,14 @@ class SettingsDialog(QDialog):
         self._build_logs_tab()
         self._wrap_tabs_scrollable()
 
-        # Footer
+        # Footer (scoped like the header — see _init_styling note)
         footer_widget = QWidget(self)
+        footer_widget.setObjectName("SettingsFooter")
         footer_widget.setStyleSheet(
-            "background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #0d0d10, stop:1 #09090b); "
-            "border-top: 1px solid #27272a;"
+            "QWidget#SettingsFooter {"
+            " background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #0d0d10, stop:1 #09090b);"
+            " border-top: 1px solid #27272a;"
+            " }"
         )
         footer_layout = QHBoxLayout(footer_widget)
         footer_layout.setContentsMargins(18, 10, 18, 10)
@@ -457,8 +545,8 @@ class SettingsDialog(QDialog):
 
         model_row = QHBoxLayout()
         model_row.setSpacing(8)
-        model_row.addWidget(QLabel("Model:", tab))
-        self.model_combo = QComboBox(tab)
+        model_row.addWidget(self._row_label("Model:", tab))
+        self.model_combo = self._compact_combo(QComboBox(tab))
         self.model_combo.setEditable(True)
         self.model_combo.addItems([
             "gemini-transcribe-live-1",
@@ -474,6 +562,7 @@ class SettingsDialog(QDialog):
         model_row.addWidget(self.model_combo, 1)
         self.test_btn = QPushButton("Test Connection", tab)
         self.test_btn.setObjectName("ActionBtn")
+        self.test_btn.setFixedWidth(132)
         self.test_btn.clicked.connect(self._test_api_key)
         model_row.addWidget(self.test_btn)
         cl.addLayout(model_row)
@@ -490,8 +579,8 @@ class SettingsDialog(QDialog):
 
         engine_row = QHBoxLayout()
         engine_row.setSpacing(8)
-        engine_row.addWidget(QLabel("Engine:", tab))
-        self.engine_combo = QComboBox(tab)
+        engine_row.addWidget(self._row_label("Engine:", tab))
+        self.engine_combo = self._compact_combo(QComboBox(tab))
         self.engine_combo.setObjectName("engine_combo")
         self.engine_combo.addItem("Gemini Transcribe Live", "live")
         self.engine_combo.addItem("Gemini Transcribe (Non-Live)", "batch")
@@ -558,8 +647,10 @@ class SettingsDialog(QDialog):
         card, cl = self._create_card("Language & Transcription", tab)
         form = QFormLayout()
         form.setSpacing(10)
+        form.setHorizontalSpacing(12)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
 
-        self.correct_combo = QComboBox(tab)
+        self.correct_combo = self._compact_combo(QComboBox(tab))
         self.correct_combo.addItem("High: fix grammar, stutters, punctuate", "high")
         self.correct_combo.addItem("Normal: punctuation only", "normal")
         self.correct_combo.addItem("Verbatim: exact words", "verbatim")
@@ -585,7 +676,7 @@ class SettingsDialog(QDialog):
 
         rewrite_row = QHBoxLayout()
         rewrite_row.setSpacing(8)
-        self.rewrite_model_combo = QComboBox(tab)
+        self.rewrite_model_combo = self._compact_combo(QComboBox(tab))
         self.rewrite_model_combo.setEditable(True)
         self.rewrite_model_combo.addItems([
             "gemini-3.5-flash-lite",
@@ -596,6 +687,7 @@ class SettingsDialog(QDialog):
         self.rewrite_model_combo.setToolTip("REST model used for the rewrite pass.")
         rewrite_row.addWidget(self.rewrite_model_combo, 1)
         self.fetch_models_btn = QPushButton("Fetch Models", tab)
+        self.fetch_models_btn.setFixedWidth(132)
         self.fetch_models_btn.setToolTip(
             "List models from your API key and refresh both model dropdowns."
         )
@@ -606,8 +698,11 @@ class SettingsDialog(QDialog):
         layout.addWidget(card)
 
         cardT, clT = self._create_card("Translator", tab)
-        tform = QFormLayout()
-        tform.setSpacing(10)
+        # Row layout (not a one-row form) so the checkbox lines up with the
+        # label column used by the other rows.
+        tform = QHBoxLayout()
+        tform.setSpacing(8)
+        tform.addWidget(self._row_label("Translate:", tab))
 
         self.translator_check = QCheckBox("Use Rewrite model also for translation", tab)
         self.translator_check.setToolTip(
@@ -618,7 +713,8 @@ class SettingsDialog(QDialog):
             "the selected language. Only works for specific single languages: "
             "Bangla Only or English Only. Mixed modes skip translation."
         )
-        tform.addRow("Translate:", self.translator_check)
+        tform.addWidget(self.translator_check)
+        tform.addStretch(1)
         clT.addLayout(tform)
         layout.addWidget(cardT)
 
@@ -648,7 +744,9 @@ class SettingsDialog(QDialog):
         cl3.addLayout(pos_row)
         layout.addWidget(card3)
         layout.addStretch(1)
-        self.tabs.addTab(tab, "Language & Voice")
+        # "&&" renders a literal & — a bare & is Qt's mnemonic marker and was
+        # swallowed (tab read "Language Voice" with an underlined V).
+        self.tabs.addTab(tab, "Language && Voice")
 
     def _build_mic_tab(self):
         tab = QWidget()
@@ -658,27 +756,29 @@ class SettingsDialog(QDialog):
 
         dev_row = QHBoxLayout()
         dev_row.setSpacing(8)
-        dev_row.addWidget(QLabel("Device:", tab))
-        self.device_combo = QComboBox(tab)
+        dev_row.addWidget(self._row_label("Device:", tab))
+        self.device_combo = self._compact_combo(QComboBox(tab))
         self.device_combo.addItem("Default System Microphone", -1)
         for idx, name in list_input_devices():
             self.device_combo.addItem(f"[{idx}] {name}", idx)
         dev_row.addWidget(self.device_combo, 1)
         self.refresh_mic_btn = QPushButton("Refresh", tab)
+        self.refresh_mic_btn.setFixedWidth(92)
         self.refresh_mic_btn.setToolTip("Re-scan connected audio input devices")
         self.refresh_mic_btn.clicked.connect(self._refresh_mic_devices)
         dev_row.addWidget(self.refresh_mic_btn)
         self.test_mic_btn = QPushButton("Test Mic", tab)
         self.test_mic_btn.setObjectName("ActionBtn")
-        self.test_mic_btn.setMinimumWidth(100)
+        self.test_mic_btn.setFixedWidth(100)
         self.test_mic_btn.clicked.connect(self._toggle_mic_test)
         dev_row.addWidget(self.test_mic_btn)
         cl.addLayout(dev_row)
 
         meter_row = QHBoxLayout()
         meter_row.setSpacing(8)
-        meter_row.addWidget(QLabel("Volume:", tab))
+        meter_row.addWidget(self._row_label("Volume:", tab))
         self.volume_bar = QProgressBar(tab)
+        self.volume_bar.setFixedHeight(14)
         self.volume_bar.setRange(0, 100)
         self.volume_bar.setValue(0)
         self.volume_bar.setTextVisible(False)
@@ -690,13 +790,18 @@ class SettingsDialog(QDialog):
 
         vad_row = QHBoxLayout()
         vad_row.setSpacing(8)
+        # Indent to the label column so the row lines up with Device/Volume.
+        vad_indent = QWidget(tab)
+        vad_indent.setFixedWidth(112)
+        vad_row.addWidget(vad_indent)
         self.vad_check = QCheckBox("Auto-stop on silence", tab)
         self.vad_check.setToolTip(
             "End dictation automatically after you go silent "
             "(only for toggle mode; push-to-talk stops on key release).")
         vad_row.addWidget(self.vad_check)
         vad_row.addWidget(QLabel("Silence:", tab))
-        self.vad_silence_combo = QComboBox(tab)
+        self.vad_silence_combo = self._compact_combo(QComboBox(tab), min_contents=6)
+        self.vad_silence_combo.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.vad_silence_combo.addItem("1.0 s", 1000)
         self.vad_silence_combo.addItem("1.5 s", 1500)
         self.vad_silence_combo.addItem("1.8 s", 1800)
@@ -706,12 +811,12 @@ class SettingsDialog(QDialog):
         vad_row.addWidget(self.vad_silence_combo)
         vad_row.addStretch(1)
         cl.addLayout(vad_row)
-        layout.addWidget(card)
 
         hint = QLabel("Press Test Mic and speak — the bar should move with your voice. Press Stop Test when done.", tab)
         hint.setProperty("class", "hint")
         hint.setWordWrap(True)
-        layout.addWidget(hint)
+        cl.addWidget(hint)
+        layout.addWidget(card)
         layout.addStretch(1)
         self.tabs.addTab(tab, "Microphone")
 
@@ -726,10 +831,11 @@ class SettingsDialog(QDialog):
         toggle_row.addWidget(QLabel("Toggle (press to start/stop):", tab), 1)
         self.toggle_key_input = QLineEdit(tab)
         self.toggle_key_input.setPlaceholderText("ctrl+shift+space")
-        self.toggle_key_input.setMinimumWidth(170)
+        self.toggle_key_input.setFixedWidth(216)
         toggle_row.addWidget(self.toggle_key_input)
         self.toggle_record_btn = QPushButton("Record", tab)
         self.toggle_record_btn.setObjectName("ActionBtn")
+        self.toggle_record_btn.setFixedWidth(92)
         self.toggle_record_btn.clicked.connect(
             lambda: self._start_key_capture(self.toggle_key_input, self.toggle_record_btn))
         toggle_row.addWidget(self.toggle_record_btn)
@@ -740,10 +846,11 @@ class SettingsDialog(QDialog):
         ptt_row.addWidget(QLabel("Push-to-talk (hold to talk):", tab), 1)
         self.ptt_key_input = QLineEdit(tab)
         self.ptt_key_input.setPlaceholderText("f8")
-        self.ptt_key_input.setMinimumWidth(170)
+        self.ptt_key_input.setFixedWidth(216)
         ptt_row.addWidget(self.ptt_key_input)
         self.ptt_record_btn = QPushButton("Record", tab)
         self.ptt_record_btn.setObjectName("ActionBtn")
+        self.ptt_record_btn.setFixedWidth(92)
         self.ptt_record_btn.clicked.connect(
             lambda: self._start_key_capture(self.ptt_key_input, self.ptt_record_btn))
         ptt_row.addWidget(self.ptt_record_btn)
@@ -836,39 +943,49 @@ class SettingsDialog(QDialog):
     def _build_logs_tab(self):
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        layout.setSpacing(8)
+        layout.setSpacing(10)
 
+        hist_card, hist_cl = self._create_card(
+            "Dictation History (double-click an item to copy)", tab)
         hist_row = QHBoxLayout()
-        hist_row.addWidget(QLabel("Dictation history (double-click any item to copy):", tab), 1)
+        hist_row.setSpacing(8)
+        hist_row.addStretch(1)
         self.hist_search_input = QLineEdit(tab)
         self.hist_search_input.setPlaceholderText("Filter history...")
         self.hist_search_input.setMaximumWidth(180)
         self.hist_search_input.textChanged.connect(self._filter_history)
         hist_row.addWidget(self.hist_search_input)
         self.copy_hist_btn = QPushButton("Copy", tab)
+        self.copy_hist_btn.setFixedWidth(92)
         self.copy_hist_btn.clicked.connect(self._copy_history)
         hist_row.addWidget(self.copy_hist_btn)
-        layout.addLayout(hist_row)
+        hist_cl.addLayout(hist_row)
 
         self.history_list = QListWidget(tab)
         self.history_list.setMinimumHeight(120)
         self.history_list.itemDoubleClicked.connect(self._copy_history_item)
-        layout.addWidget(self.history_list, 1)
+        hist_cl.addWidget(self.history_list, 1)
+        layout.addWidget(hist_card, 1)
 
+        log_card, log_cl = self._create_card("Application Log", tab)
         log_row = QHBoxLayout()
-        log_row.addWidget(QLabel("Application log:", tab), 1)
+        log_row.setSpacing(8)
+        log_row.addStretch(1)
         self.copy_log_btn = QPushButton("Copy All", tab)
+        self.copy_log_btn.setFixedWidth(92)
         self.copy_log_btn.clicked.connect(self._copy_all)
         log_row.addWidget(self.copy_log_btn)
         self.clear_log_btn = QPushButton("Clear", tab)
+        self.clear_log_btn.setFixedWidth(92)
         self.clear_log_btn.clicked.connect(self._clear_logs)
         log_row.addWidget(self.clear_log_btn)
-        layout.addLayout(log_row)
+        log_cl.addLayout(log_row)
 
         self.log_view = QPlainTextEdit(tab)
         self.log_view.setReadOnly(True)
         self.log_view.setMinimumHeight(140)
-        layout.addWidget(self.log_view, 2)
+        log_cl.addWidget(self.log_view, 1)
+        layout.addWidget(log_card, 1)
 
         self.tabs.addTab(tab, "Logs")
 

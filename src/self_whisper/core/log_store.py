@@ -55,14 +55,16 @@ def _emit(kind: str, line: str):
 
 
 def log(message: str, level: int = logging.INFO):
-    """Records an app log line (kept in memory + forwarded to stdlib logging)."""
+    """Records an app log line in the store (exactly once).
+
+    Deliberately NOT forwarded to the ``selfwhisper`` stdlib logger: the
+    install() handler on the root logger records every record it sees, so
+    forwarding here entered each line twice (once bare, once prefixed).
+    Other modules' loggers still flow through that handler once.
+    """
     line = f"[{_timestamp()}] {message}"
     with _lock:
         _app_lines.append(line)
-    try:
-        _logger.log(level, message)
-    except Exception:
-        pass
     _emit("app", line)
 
 
@@ -135,9 +137,10 @@ class _TeeStream:
                     line, self._partial = self._partial.split("\n", 1)
                     line = line.rstrip("\r")
                     if line.strip():
+                        entry = f"[{_timestamp()}] {line}"
                         with _lock:
-                            _app_lines.append(f"[{_timestamp()}] {line}")
-                        _emit("app", f"[{_timestamp()}] {line}")
+                            _app_lines.append(entry)
+                        _emit("app", entry)
         except Exception:
             pass
         return len(str(data))
@@ -168,9 +171,10 @@ class _StoreHandler(logging.Handler):
             msg = self.format(record)
             for line in str(msg).splitlines():
                 if line.strip():
+                    entry = f"[{_timestamp()}] {line}"
                     with _lock:
-                        _app_lines.append(f"[{_timestamp()}] {line}")
-                    _emit("app", f"[{_timestamp()}] {line}")
+                        _app_lines.append(entry)
+                    _emit("app", entry)
         except Exception:
             pass
 
