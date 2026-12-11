@@ -28,7 +28,9 @@ from self_whisper.transcription.gemini_live import (
     GeminiLiveSession,
     GeminiRewrite,
     GeminiTranscribeFallback,
+    TONE_MODES,
     choose_mix_final,
+    resolve_plan_from_models,
     resolve_transcription_plan,
     resolve_translate_target,
 )
@@ -69,6 +71,33 @@ class SelfWhisperApp:
             pass
         return (config.get("api_key", "") or "").strip()
 
+    @staticmethod
+    def _snapshot_plan():
+        """Returns (engine, live_model, batch_model) for this recording.
+
+        Explicit preview/output models win via resolve_plan_from_models.
+        For a live-only plan, batch_m falls back to the legacy fallback
+        channel (empty-stream rescue). When neither preview nor output is
+        set (fresh/no saved selection), the legacy plan is returned as-is.
+        """
+        eng, live_m, batch_m = resolve_plan_from_models(
+            config.get("preview_model", ""),
+            config.get("output_model", ""),
+        )
+        if eng:
+            if eng == "live":
+                batch_m = batch_m or resolve_transcription_plan(
+                    config.get("transcription_engine", "live"),
+                    config.get("model", ""),
+                    config.get("fallback_model", ""),
+                )[2]
+            return eng, live_m, batch_m
+        return resolve_transcription_plan(
+            config.get("transcription_engine", "live"),
+            config.get("model", ""),
+            config.get("fallback_model", ""),
+        )
+
     def __init__(self, qapp: QApplication):
         self.qapp = qapp
         self.signals = AppSignals()
@@ -101,11 +130,7 @@ class SelfWhisperApp:
         # models each role uses), so changing Settings mid-recording cannot
         # change how the in-flight recording finishes.
         (self._active_engine, self._active_live_model, self._active_batch_model) = (
-            resolve_transcription_plan(
-                config.get("transcription_engine", "live"),
-                config.get("model", ""),
-                config.get("fallback_model", ""),
-            )
+            self._snapshot_plan()
         )
         # Mix only: live turn text held back until the batch transcript wins.
         self._mix_live_text = ""
@@ -422,11 +447,7 @@ class SelfWhisperApp:
         self._last_audio_level = 0.0
         # Snapshot the engine plan for this recording (see __init__).
         (self._active_engine, self._active_live_model, self._active_batch_model) = (
-            resolve_transcription_plan(
-                config.get("transcription_engine", "live"),
-                config.get("model", ""),
-                config.get("fallback_model", ""),
-            )
+            self._snapshot_plan()
         )
         self._mix_live_text = ""
 
@@ -703,6 +724,10 @@ class SelfWhisperApp:
             self.signals.inject_requested.emit("")
             return
 
+        if not self._active_batch_model:
+            self.signals.inject_requested.emit("")
+            return
+
         # If WebSocket didn't return text after 4s, run the REST fallback
         # (configured fallback model; gemini-transcribe-1 by default).
         print("[SelfWhisper] WebSocket timed out; using Gemini fallback engine...")
@@ -733,7 +758,8 @@ class SelfWhisperApp:
         # Optional post-dictation pass over the WHOLE finalized phrase.
         # Translator (Rewrite-model engine) takes precedence: it translates
         # into the selected specific language, which already fixes language
-        # issues. Otherwise the plain rewrite pass runs when enabled.
+        # issues. Otherwise the combined rewrite/tone pass runs when the
+        # rewrite pass or a tone mode is enabled.
         # Runs off the GUI thread; the actual injection happens in
         # _finish_rewrite_injection once the result arrives.
         post_target = self._post_translate_target()
@@ -744,9 +770,16 @@ class SelfWhisperApp:
                 target=self._run_post_pass, args=(clean_text, post_target), daemon=True
             ).start()
             return
-        if config.get("rewrite_enabled", False):
-            self._post_pass_kind = "rewriting"
-            self.signals.status_changed.emit("transcribing", "Rewriting...")
+        tone = config.get("tone_mode", "off")
+        if tone not in TONE_MODES:
+            tone = "off"
+        rewrite_enabled = bool(config.get("rewrite_enabled", False))
+        if rewrite_enabled or tone != "off":
+            self._post_pass_kind = "rewriting" if rewrite_enabled else "toning"
+            self.signals.status_changed.emit(
+                "transcribing",
+                "Rewriting..." if rewrite_enabled else "Polishing tone...",
+            )
             threading.Thread(
                 target=self._run_post_pass, args=(clean_text, None), daemon=True
             ).start()
@@ -761,6 +794,10 @@ class SelfWhisperApp:
         corr_level = config.get("correction_level", "high")
         custom_vocab = config.get("custom_vocabulary", "")
         model = config.get("rewrite_model", "gemini-3.5-flash-lite") or "gemini-3.5-flash-lite"
+        tone = config.get("tone_mode", "off")
+        if tone not in TONE_MODES:
+            tone = "off"
+        rewrite_enabled = bool(config.get("rewrite_enabled", False))
         try:
             if target is not None:
                 result = GeminiRewrite.translate_text(
@@ -772,13 +809,15 @@ class SelfWhisperApp:
                     custom_vocabulary=custom_vocab,
                 )
             else:
-                result = GeminiRewrite.rewrite_text(
+                result = GeminiRewrite.post_pass_text(
                     text=original,
                     api_key=api_key,
                     model=model,
                     language_mode=lang_mode,
                     correction_level=corr_level,
                     custom_vocabulary=custom_vocab,
+                    rewrite_enabled=rewrite_enabled,
+                    tone=tone,
                 )
         except Exception as e:
             print(f"[SelfWhisper] Post-pass error: {e}")

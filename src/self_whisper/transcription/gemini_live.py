@@ -206,6 +206,71 @@ def choose_mix_final(batch_text: str = "", live_text: str = "") -> str:
     return (batch_text or "").strip() or (live_text or "").strip()
 
 
+def resolve_plan_from_models(preview_model: str = "", output_model: str = "") -> tuple[str, str, str]:
+    """Resolves (engine, live_model, batch_model) from explicit preview/output models.
+
+    - ``live_model``: the cleaned preview model when it is non-empty and a
+      live model (see :func:`is_live_model`), else "".
+    - ``batch_model``: the cleaned output model when it is non-empty and not
+      a live-transcribe model (batch-transcribe and general REST models are
+      usable output), else "".
+    - ``engine``: both models -> "mix", only live -> "live", only batch ->
+      "batch", neither -> "" (all three values empty).
+    """
+    clean_preview = clean_model_name(preview_model)
+    clean_output = clean_model_name(output_model)
+    live_model = clean_preview if clean_preview and is_live_model(clean_preview) else ""
+    batch_model = (
+        clean_output
+        if clean_output and not is_live_transcribe_model(clean_output)
+        else ""
+    )
+    if live_model and batch_model:
+        engine = "mix"
+    elif live_model:
+        engine = "live"
+    elif batch_model:
+        engine = "batch"
+    else:
+        engine = ""
+    return engine, live_model, batch_model
+
+
+# Ordered (preset_id, label, preview_model, output_model) model presets for
+# explicit preview/output selection. An empty slot means that leg is unused.
+MODEL_PRESETS = (
+    ("35-live", "Gemini 3.5 (Live)", "gemini-3.5-transcribe-live", ""),
+    ("35-batch", "Gemini 3.5 (Batch)", "", "gemini-3.5-transcribe"),
+    ("35-mix", "Gemini 3.5 (Mix)", "gemini-3.5-transcribe-live", "gemini-3.5-transcribe"),
+    ("t1-live", "Gemini Transcribe 1 (Live)", "gemini-transcribe-live-1", ""),
+    ("t1-batch", "Gemini Transcribe 1 (Batch)", "", "gemini-transcribe-1"),
+    ("t1-mix", "Gemini Transcribe 1 (Mix)", "gemini-transcribe-live-1", "gemini-transcribe-1"),
+)
+
+
+def preset_models(preset_id: str) -> tuple[str, str]:
+    """Returns (preview_model, output_model) for a known preset id, else ("", "")."""
+    for pid, _label, preview_model, output_model in MODEL_PRESETS:
+        if pid == preset_id:
+            return preview_model, output_model
+    return "", ""
+
+
+def preset_for_models(preview_model: str = "", output_model: str = "") -> str:
+    """Returns the preset id matching the preview/output pair, else "custom".
+
+    Matching uses the exact cleaned pair with the same role-validity rules as
+    :func:`resolve_plan_from_models`: a value in the wrong role (e.g. a batch
+    model in the preview slot or a live-transcribe model in the output slot)
+    counts as "".
+    """
+    _engine, live_model, batch_model = resolve_plan_from_models(preview_model, output_model)
+    for pid, _label, preset_preview, preset_output in MODEL_PRESETS:
+        if (preset_preview, preset_output) == (live_model, batch_model):
+            return pid
+    return "custom"
+
+
 def build_system_prompt(
     language_mode: str = "bn_primary",
     correction_level: str = "high",
@@ -267,6 +332,82 @@ def build_translate_prompt(
     )
 
 
+TONE_MODES = ("off", "professional", "humanizer", "casual", "concise")
+
+TONE_INSTRUCTIONS: dict[str, str] = {
+    "professional": (
+        "TONE - PROFESSIONAL:\n"
+        "Rewrite in a polished, courteous, workplace-ready tone; best for professional "
+        "messages and conversations. Use polite, clear, professional phrasing while "
+        "keeping the wording natural.\n"
+        "Preserve the speaker's true meaning, names, and numbers; add no new content."
+    ),
+    "humanizer": (
+        "TONE - HUMANIZER:\n"
+        "Apply a humanizer rewrite with natural human phrasing: remove robotic, "
+        "AI-sounding, or formulaic wording so the text sounds like a real person "
+        "wrote it. Keep the user's voice and speaking style.\n"
+        "Preserve the speaker's true meaning, names, and numbers; add no new content."
+    ),
+    "casual": (
+        "TONE - CASUAL:\n"
+        "Rewrite in a casual, relaxed, friendly, everyday tone, as in casual "
+        "conversation with someone familiar. Keep it natural and easygoing, "
+        "without forced slang.\n"
+        "Preserve the speaker's true meaning, names, and numbers; add no new content."
+    ),
+    "concise": (
+        "TONE - CONCISE:\n"
+        "Apply a concise rewrite: make the text shorter and clearer by removing "
+        "redundancy and filler and tightening the phrasing, while keeping all "
+        "key information.\n"
+        "Preserve the speaker's true meaning, names, and numbers; add no new content."
+    ),
+}
+
+
+def build_post_pass_prompt(
+    language_mode: str = "bn_primary",
+    correction_level: str = "high",
+    custom_vocabulary: str = "",
+    rewrite_enabled: bool = False,
+    tone: str = "off",
+) -> str:
+    """Prompt for the combined post-dictation rewrite/tone pass.
+
+    One prompt serves both optional post-passes: the base rewrite-engine
+    framing, the rewrite fix list (only when ``rewrite_enabled``), the tone
+    block (only when ``tone`` is a known tone mode), then the language,
+    correction, and custom-vocabulary blocks plus the strict-output suffix.
+
+    When neither the rewrite pass nor a tone mode is active, returns "" —
+    the caller should not make a model call in that case.
+    """
+    tone_block = TONE_INSTRUCTIONS.get(tone, "") if tone else ""
+    if not rewrite_enabled and not tone_block:
+        return ""
+    lang_block = LANGUAGE_INSTRUCTIONS.get(language_mode, LANGUAGE_INSTRUCTIONS["bn_primary"])
+    corr_block = CORRECTION_INSTRUCTIONS.get(correction_level, CORRECTION_INSTRUCTIONS["high"])
+    vocab_block = _format_vocabulary_block(custom_vocabulary)
+    prompt = (
+        "You are a post-dictation rewrite engine for Windows speech-to-text.\n"
+        "You receive the FULL finalized phrase AFTER dictation has ended.\n"
+    )
+    if rewrite_enabled:
+        prompt += (
+            "Rewrite the whole phrase to fix language and dual-language (script) issues:\n"
+            "1. Move any Hindi/Devanagari words into the correct script per the language rules.\n"
+            "2. Fix script mixing word-by-word across the entire sentence (e.g. Bangla words in Latin -> Bengali script).\n"
+            "3. Keep the speaker's true meaning: do not add new content, do not drop content.\n"
+        )
+    if tone_block:
+        if rewrite_enabled:
+            prompt += "\n"
+        prompt += tone_block + "\n"
+    prompt += f"\n{lang_block}\n\n{corr_block}{vocab_block}\n\n{STRICT_OUTPUT_SUFFIX}"
+    return prompt
+
+
 def build_rewrite_prompt(
     language_mode: str = "bn_primary",
     correction_level: str = "high",
@@ -279,18 +420,16 @@ def build_rewrite_prompt(
     rewrites it: fixing language/script mistakes across the full sentence
     (Hindi/Devanagari leaks, wrong-script words, Banglish script mixing)
     while preserving the speaker's true intent.
+
+    Delegates to :func:`build_post_pass_prompt` with the rewrite pass on and
+    no tone, so the combined post-pass prompt stays identical to this one.
     """
-    lang_block = LANGUAGE_INSTRUCTIONS.get(language_mode, LANGUAGE_INSTRUCTIONS["bn_primary"])
-    corr_block = CORRECTION_INSTRUCTIONS.get(correction_level, CORRECTION_INSTRUCTIONS["high"])
-    vocab_block = _format_vocabulary_block(custom_vocabulary)
-    return (
-        "You are a post-dictation rewrite engine for Windows speech-to-text.\n"
-        "You receive the FULL finalized phrase AFTER dictation has ended.\n"
-        "Rewrite the whole phrase to fix language and dual-language (script) issues:\n"
-        "1. Move any Hindi/Devanagari words into the correct script per the language rules.\n"
-        "2. Fix script mixing word-by-word across the entire sentence (e.g. Bangla words in Latin -> Bengali script).\n"
-        "3. Keep the speaker's true meaning: do not add new content, do not drop content.\n\n"
-        f"{lang_block}\n\n{corr_block}{vocab_block}\n\n{STRICT_OUTPUT_SUFFIX}"
+    return build_post_pass_prompt(
+        language_mode=language_mode,
+        correction_level=correction_level,
+        custom_vocabulary=custom_vocabulary,
+        rewrite_enabled=True,
+        tone="off",
     )
 
 
@@ -1007,6 +1146,78 @@ class GeminiRewrite:
         return GeminiRewrite._post_text(
             prompt, task, clean, api_key, model, timeout,
             tag="Rewrite", language_mode=language_mode,
+        )
+
+    @staticmethod
+    def post_pass_text(
+        text: str,
+        api_key: str,
+        model: str = "gemini-3.5-flash-lite",
+        language_mode: str = "bn_primary",
+        correction_level: str = "high",
+        custom_vocabulary: str = "",
+        rewrite_enabled: bool = False,
+        tone: str = "off",
+        timeout: int = 12,
+    ) -> str:
+        """Runs ONE combined rewrite/tone post-pass on the finalized phrase.
+
+        Returns "" (with no network call) when neither the rewrite pass nor
+        a tone mode is active. Otherwise makes a single text-only REST call
+        with :func:`build_post_pass_prompt`; returns "" on failure so the
+        caller can fall back to the original text.
+        """
+        if not rewrite_enabled and tone not in TONE_INSTRUCTIONS:
+            return ""
+
+        clean = (text or "").strip()
+        if not clean or not (api_key or "").strip():
+            return clean
+
+        prompt = build_post_pass_prompt(
+            language_mode=language_mode,
+            correction_level=correction_level,
+            custom_vocabulary=custom_vocabulary,
+            rewrite_enabled=rewrite_enabled,
+            tone=tone,
+        )
+        if not prompt:
+            return ""
+        task = (
+            "Polish the following dictation result. "
+            "Return ONLY the rewritten text:\n" + clean
+        )
+        return GeminiRewrite._post_text(
+            prompt, task, clean, api_key, model, timeout,
+            tag="Post-pass", language_mode=language_mode,
+        )
+
+    @staticmethod
+    def tone_text(
+        text: str,
+        api_key: str,
+        model: str = "gemini-3.5-flash-lite",
+        language_mode: str = "bn_primary",
+        correction_level: str = "high",
+        custom_vocabulary: str = "",
+        tone: str = "off",
+        timeout: int = 12,
+    ) -> str:
+        """Tone-only convenience wrapper around :meth:`post_pass_text`.
+
+        Runs the tone pass with the rewrite pass disabled; returns "" (no
+        network call) when ``tone`` is "off" or unknown.
+        """
+        return GeminiRewrite.post_pass_text(
+            text,
+            api_key,
+            model=model,
+            language_mode=language_mode,
+            correction_level=correction_level,
+            custom_vocabulary=custom_vocabulary,
+            rewrite_enabled=False,
+            tone=tone,
+            timeout=timeout,
         )
 
     @staticmethod

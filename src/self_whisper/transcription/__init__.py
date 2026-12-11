@@ -1,9 +1,13 @@
 """Transcription: Gemini Live client + REST fallback."""
 
 from self_whisper.transcription.gemini_live import (
+    MODEL_PRESETS,
+    TONE_INSTRUCTIONS,
+    TONE_MODES,
     GeminiLiveSession,
     GeminiRewrite,
     GeminiTranscribeFallback,
+    build_post_pass_prompt,
     build_rewrite_prompt,
     build_system_prompt,
     build_translate_prompt,
@@ -12,14 +16,21 @@ from self_whisper.transcription.gemini_live import (
     is_live_model,
     is_live_transcribe_model,
     parse_custom_vocabulary,
+    preset_for_models,
+    preset_models,
+    resolve_plan_from_models,
     resolve_transcription_plan,
     resolve_translate_target,
 )
 
 __all__ = [
+    "MODEL_PRESETS",
+    "TONE_INSTRUCTIONS",
+    "TONE_MODES",
     "GeminiLiveSession",
     "GeminiRewrite",
     "GeminiTranscribeFallback",
+    "build_post_pass_prompt",
     "build_rewrite_prompt",
     "build_system_prompt",
     "build_translate_prompt",
@@ -28,6 +39,9 @@ __all__ = [
     "is_live_model",
     "is_live_transcribe_model",
     "parse_custom_vocabulary",
+    "preset_for_models",
+    "preset_models",
+    "resolve_plan_from_models",
     "resolve_transcription_plan",
     "resolve_translate_target",
 ]

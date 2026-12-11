@@ -818,7 +818,7 @@ class TestSelfWhisper(unittest.TestCase):
                 fb.transcribe_audio_clip(b"\x00\x00" * 100, "k", model="gemini-transcribe-1"), "")
 
     def test_33_settings_models_and_live_filter(self):
-        """Settings offers both new models; bidi-only live models survive Fetch."""
+        """Settings offers both new models via preview/output presets; bidi-only live models survive Fetch."""
         # NOTE: set the offscreen platform before importing any Qt module
         # (same ordering as test_18); importing settings_dialog first can
         # crash QApplication creation on headless Windows.
@@ -844,12 +844,37 @@ class TestSelfWhisper(unittest.TestCase):
         ])
         self.assertEqual(names, ["gemini-transcribe-live-1", "gemini-transcribe-1"])
         try:
-            items = [dlg.model_combo.itemText(i) for i in range(dlg.model_combo.count())]
-            self.assertIn("gemini-transcribe-live-1", items)
-            self.assertIn("gemini-transcribe-1", items)
-            self.assertEqual(items[0], "gemini-transcribe-live-1")
-            self.assertIsNotNone(dlg.findChild(type(dlg.model_hint), "model_hint"))
-            self.assertIn("batch", dlg.model_hint.text())
+            # The former single model_combo split into preview/output combos:
+            # both Transcribe twins are offered, each in its proper role.
+            preview_items = [
+                dlg.preview_model_combo.itemText(i)
+                for i in range(dlg.preview_model_combo.count())
+            ]
+            output_items = [
+                dlg.output_model_combo.itemText(i)
+                for i in range(dlg.output_model_combo.count())
+            ]
+            self.assertIn("gemini-transcribe-live-1", preview_items)
+            self.assertIn("gemini-transcribe-1", output_items)
+            self.assertEqual(preview_items[0], "(none)")
+            self.assertEqual(output_items[0], "(none)")
+            self.assertEqual(dlg.preview_model_combo.itemData(0), "")
+            self.assertEqual(dlg.output_model_combo.itemData(0), "")
+            # Preset items are present (both generations, incl. Mix + Custom).
+            preset_ids = [
+                dlg.preset_combo.itemData(i) for i in range(dlg.preset_combo.count())
+            ]
+            for pid in ("35-live", "35-batch", "35-mix", "t1-live", "t1-batch", "t1-mix", "custom"):
+                self.assertIn(pid, preset_ids)
+            self.assertEqual(preset_ids[-1], "custom")
+            # The mode summary (replacing the old model_hint) mentions a mode.
+            self.assertIsNotNone(dlg.findChild(type(dlg.mode_summary), "mode_summary"))
+            self.assertIn("Mode:", dlg.mode_summary.text())
+            # Removed single-model widgets are gone.
+            self.assertFalse(hasattr(dlg, "model_combo"))
+            self.assertFalse(hasattr(dlg, "engine_combo"))
+            self.assertFalse(hasattr(dlg, "model_hint"))
+            self.assertFalse(hasattr(dlg, "engine_hint"))
         finally:
             dlg.close()
 
@@ -1073,6 +1098,440 @@ class TestSelfWhisper(unittest.TestCase):
                 dlg.test_mic_btn.x() + dlg.test_mic_btn.width(), page.width() + 2,
                 "Test Mic button must not overflow the mic tab at minimum size",
             )
+        finally:
+            dlg.close()
+
+    def test_41_resolve_plan_from_models_matrix(self):
+        """Preview/output pair derives live/batch/mix/none; wrong roles drop out."""
+        from self_whisper.transcription import gemini_live as gl
+
+        P = gl.resolve_plan_from_models
+        # Both slots usable -> mix (live preview + batch final).
+        self.assertEqual(
+            P("gemini-transcribe-live-1", "gemini-transcribe-1"),
+            ("mix", "gemini-transcribe-live-1", "gemini-transcribe-1"),
+        )
+        self.assertEqual(
+            P("gemini-2.0-flash", "gemini-2.0-flash-lite"),
+            ("mix", "gemini-2.0-flash", "gemini-2.0-flash-lite"),
+        )
+        # Live-only: batch channel stays "" (runtime fallback rescue is
+        # layered on elsewhere, not part of this plan).
+        self.assertEqual(
+            P("gemini-transcribe-live-1", ""),
+            ("live", "gemini-transcribe-live-1", ""),
+        )
+        # Batch-only.
+        self.assertEqual(
+            P("", "gemini-transcribe-1"),
+            ("batch", "", "gemini-transcribe-1"),
+        )
+        # Neither usable -> all empty.
+        self.assertEqual(P("", ""), ("", "", ""))
+        self.assertEqual(P(None, None), ("", "", ""))
+        # Invalid-role values count as "": a batch model in the preview slot
+        # and a live-transcribe model in the output slot are unusable there.
+        self.assertEqual(P("gemini-transcribe-1", ""), ("", "", ""))
+        self.assertEqual(P("", "gemini-transcribe-live-1"), ("", "", ""))
+        self.assertEqual(
+            P("gemini-transcribe-1", "gemini-transcribe-1"),
+            ("batch", "", "gemini-transcribe-1"),
+        )
+        self.assertEqual(
+            P("gemini-transcribe-live-1", "gemini-transcribe-live-1"),
+            ("live", "gemini-transcribe-live-1", ""),
+        )
+        # models/ prefixes are cleaned before role checks.
+        self.assertEqual(
+            P("models/gemini-transcribe-live-1", "models/gemini-3.5-transcribe"),
+            ("mix", "gemini-transcribe-live-1", "gemini-3.5-transcribe"),
+        )
+        # A non-Gemini preview model is not a live model either.
+        self.assertEqual(
+            P("some-other-model", "gemini-transcribe-1"),
+            ("batch", "", "gemini-transcribe-1"),
+        )
+
+    def test_42_model_presets_roundtrip(self):
+        """All six presets round-trip preset_models <-> preset_for_models."""
+        from self_whisper.transcription import gemini_live as gl
+
+        self.assertEqual(len(gl.MODEL_PRESETS), 6)
+        expected = {
+            "35-live": ("Gemini 3.5 (Live)", "gemini-3.5-transcribe-live", ""),
+            "35-batch": ("Gemini 3.5 (Batch)", "", "gemini-3.5-transcribe"),
+            "35-mix": ("Gemini 3.5 (Mix)", "gemini-3.5-transcribe-live", "gemini-3.5-transcribe"),
+            "t1-live": ("Gemini Transcribe 1 (Live)", "gemini-transcribe-live-1", ""),
+            "t1-batch": ("Gemini Transcribe 1 (Batch)", "", "gemini-transcribe-1"),
+            "t1-mix": ("Gemini Transcribe 1 (Mix)", "gemini-transcribe-live-1", "gemini-transcribe-1"),
+        }
+        self.assertEqual([pid for pid, *_ in gl.MODEL_PRESETS], list(expected))
+        for pid, label, preview, output in gl.MODEL_PRESETS:
+            self.assertEqual((label, preview, output), expected[pid])
+            self.assertEqual(gl.preset_models(pid), (preview, output))
+            self.assertEqual(gl.preset_for_models(preview, output), pid)
+            self.assertEqual(gl.preset_for_models(*gl.preset_models(pid)), pid)
+        # Unknown / custom ids have no preset pair.
+        self.assertEqual(gl.preset_models("bogus"), ("", ""))
+        self.assertEqual(gl.preset_models("custom"), ("", ""))
+        self.assertEqual(gl.preset_models(""), ("", ""))
+        # Any other usable pair is "custom"; wrong-role values count as "".
+        self.assertEqual(gl.preset_for_models("gemini-2.0-flash", "gemini-transcribe-1"), "custom")
+        self.assertEqual(gl.preset_for_models("gemini-transcribe-live-1", "gemini-2.0-flash-lite"), "custom")
+        self.assertEqual(gl.preset_for_models("", ""), "custom")
+        self.assertEqual(gl.preset_for_models("gemini-transcribe-1", ""), "custom")
+        # models/ prefixes still match their preset.
+        self.assertEqual(
+            gl.preset_for_models("models/gemini-transcribe-live-1", "models/gemini-transcribe-1"),
+            "t1-mix",
+        )
+
+    def test_43_config_preview_output_tone_migration(self):
+        """Legacy model/engine configs migrate to preview/output; tone sanitizes."""
+        import json
+        import tempfile
+        from self_whisper.core.config import ConfigManager, DEFAULT_CONFIG
+
+        self.assertEqual(DEFAULT_CONFIG["preview_model"], "")
+        self.assertEqual(DEFAULT_CONFIG["output_model"], "")
+        self.assertEqual(DEFAULT_CONFIG["tone_mode"], "off")
+
+        def migrated(saved):
+            with tempfile.TemporaryDirectory() as d:
+                p = os.path.join(d, "config.json")
+                with open(p, "w", encoding="utf-8") as f:
+                    json.dump(saved, f)
+                cfg = ConfigManager(custom_path=p)
+                return (
+                    cfg.get("preview_model"),
+                    cfg.get("output_model"),
+                    cfg.get("tone_mode"),
+                )
+
+        # Legacy live: preview from model, output stays "" (the batch
+        # fallback rescue remains available at runtime via fallback_model).
+        self.assertEqual(
+            migrated({
+                "model": "gemini-transcribe-live-1",
+                "fallback_model": "gemini-transcribe-1",
+                "transcription_engine": "live",
+            }),
+            ("gemini-transcribe-live-1", "", "off"),
+        )
+        # Legacy mix: both legs derived.
+        self.assertEqual(
+            migrated({
+                "model": "gemini-transcribe-live-1",
+                "fallback_model": "gemini-transcribe-1",
+                "transcription_engine": "mix",
+            }),
+            ("gemini-transcribe-live-1", "gemini-transcribe-1", "off"),
+        )
+        # Legacy batch model choice: no preview, batch model as output.
+        self.assertEqual(
+            migrated({"model": "gemini-transcribe-1"})[:2],
+            ("", "gemini-transcribe-1"),
+        )
+        self.assertEqual(
+            migrated({"model": "gemini-transcribe-live-1", "transcription_engine": "batch"})[:2],
+            ("", "gemini-transcribe-1"),
+        )
+        # Explicit preview/output values are preserved as saved.
+        self.assertEqual(
+            migrated({
+                "preview_model": "gemini-2.0-flash",
+                "output_model": "gemini-2.0-flash-lite",
+                "model": "gemini-transcribe-live-1",
+                "transcription_engine": "live",
+            })[:2],
+            ("gemini-2.0-flash", "gemini-2.0-flash-lite"),
+        )
+        self.assertEqual(
+            migrated({"preview_model": "", "output_model": "gemini-transcribe-1"})[:2],
+            ("", "gemini-transcribe-1"),
+        )
+        # Tone mode: invalid values sanitize to "off", valid ones are kept.
+        self.assertEqual(migrated({"tone_mode": "bogus"})[2], "off")
+        for tone in ("off", "professional", "humanizer", "casual", "concise"):
+            self.assertEqual(migrated({"tone_mode": tone})[2], tone)
+
+    def test_44_tone_post_pass_prompt(self):
+        """Tone blocks ride the combined post-pass prompt; inactive means no prompt."""
+        from self_whisper.transcription import gemini_live as gl
+
+        self.assertEqual(gl.TONE_MODES, ("off", "professional", "humanizer", "casual", "concise"))
+        self.assertEqual(set(gl.TONE_INSTRUCTIONS), set(gl.TONE_MODES[1:]))
+
+        keywords = {
+            "professional": ("professional", "polite"),
+            "humanizer": ("humanizer", "robotic", "real person"),
+            "casual": ("casual", "relaxed"),
+            "concise": ("concise", "shorter"),
+        }
+        for tone, words in keywords.items():
+            p = gl.build_post_pass_prompt(rewrite_enabled=False, tone=tone)
+            self.assertNotEqual(p, "", f"tone-only prompt missing for {tone}")
+            self.assertIn(gl.TONE_INSTRUCTIONS[tone], p)
+            for word in words:
+                self.assertIn(word, p.lower(), f"{tone} prompt missing {word!r}")
+            # Tone-only must not carry the rewrite fix list.
+            self.assertNotIn("Rewrite the whole phrase to fix language", p)
+
+        # Combined rewrite + tone: both the rewrite fix list and tone block.
+        combined = gl.build_post_pass_prompt(rewrite_enabled=True, tone="professional")
+        self.assertIn("Rewrite the whole phrase to fix language", combined)
+        self.assertIn(gl.TONE_INSTRUCTIONS["professional"], combined)
+
+        # Rewrite-only keeps the classic rewrite prompt exactly.
+        self.assertEqual(
+            gl.build_post_pass_prompt("bn_primary", "high", rewrite_enabled=True, tone="off"),
+            gl.build_rewrite_prompt("bn_primary", "high"),
+        )
+        self.assertNotIn("TONE -", gl.build_post_pass_prompt(rewrite_enabled=True))
+
+        # Inactive (neither rewrite nor a known tone) returns "".
+        self.assertEqual(gl.build_post_pass_prompt(), "")
+        self.assertEqual(gl.build_post_pass_prompt(rewrite_enabled=False, tone="off"), "")
+        self.assertEqual(gl.build_post_pass_prompt(rewrite_enabled=False, tone="bogus"), "")
+        self.assertEqual(gl.build_post_pass_prompt(rewrite_enabled=False, tone=""), "")
+
+    def test_45_post_pass_text_single_call_and_tone_wrapper(self):
+        """post_pass_text: one combined call; tone_text wraps it; inactive never networks."""
+        import json
+        from unittest import mock
+        from self_whisper.transcription import gemini_live as gl
+        from self_whisper.transcription.gemini_live import GeminiRewrite
+
+        calls = []
+
+        def fake_open(req, timeout=None):
+            payload = json.loads(req.data.decode("utf-8"))
+            calls.append((req.full_url, payload))
+            body = json.dumps({
+                "candidates": [{"content": {"parts": [{"text": "Polished text."}]}}],
+            }).encode("utf-8")
+            resp = mock.MagicMock()
+            resp.read.return_value = body
+            resp.__enter__.return_value = resp
+            resp.__exit__.return_value = False
+            return resp
+
+        # Inactive / unusable input: no network call at all.
+        with mock.patch("urllib.request.urlopen", side_effect=fake_open) as opener:
+            self.assertEqual(GeminiRewrite.post_pass_text("hello", "k"), "")
+            self.assertEqual(
+                GeminiRewrite.post_pass_text("hello", "k", rewrite_enabled=False, tone="off"), "")
+            self.assertEqual(
+                GeminiRewrite.post_pass_text("hello", "k", rewrite_enabled=False, tone="bogus"), "")
+            self.assertEqual(GeminiRewrite.tone_text("hello", "k", tone="off"), "")
+            self.assertEqual(GeminiRewrite.tone_text("hello", "k", tone="bogus"), "")
+            self.assertEqual(
+                GeminiRewrite.post_pass_text("  ", "k", rewrite_enabled=True, tone="casual"), "")
+            self.assertEqual(
+                GeminiRewrite.post_pass_text("hello", "", rewrite_enabled=True, tone="casual"),
+                "hello",
+            )
+            opener.assert_not_called()
+        self.assertEqual(calls, [])
+
+        # Combined rewrite + tone: exactly one call carrying both blocks,
+        # and the text response is parsed out.
+        with mock.patch("urllib.request.urlopen", side_effect=fake_open):
+            out = GeminiRewrite.post_pass_text(
+                "ami thik asi", "test-key",
+                rewrite_enabled=True, tone="humanizer",
+            )
+        self.assertEqual(out, "Polished text.")
+        self.assertEqual(len(calls), 1)
+        url, payload = calls[0]
+        self.assertIn("models/gemini-3.5-flash-lite:generateContent", url)
+        sent = payload["contents"][0]["parts"][0]["text"]
+        self.assertIn("Rewrite the whole phrase to fix language", sent)
+        self.assertIn(gl.TONE_INSTRUCTIONS["humanizer"], sent)
+        self.assertIn("ami thik asi", sent)
+
+        # tone_text wrapper: tone-only single call, no rewrite fix list.
+        calls.clear()
+        with mock.patch("urllib.request.urlopen", side_effect=fake_open):
+            out = GeminiRewrite.tone_text("hello there", "test-key", tone="professional")
+        self.assertEqual(out, "Polished text.")
+        self.assertEqual(len(calls), 1)
+        sent = calls[0][1]["contents"][0]["parts"][0]["text"]
+        self.assertIn(gl.TONE_INSTRUCTIONS["professional"], sent)
+        self.assertNotIn("Rewrite the whole phrase to fix language", sent)
+        self.assertIn("hello there", sent)
+
+    def test_46_settings_preset_preview_output_and_tone(self):
+        """Preset picker fills preview/output; manual edits flip to Custom; tone order."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PyQt6.QtWidgets import QApplication
+            from self_whisper.ui.settings_dialog import SettingsDialog
+
+            app = QApplication.instance() or QApplication([])
+            self.assertIsNotNone(app)
+            dlg = SettingsDialog()
+        except Exception as e:
+            self.skipTest(f"Cannot build dialog headless: {e}")
+            return
+        try:
+            from self_whisper.transcription.gemini_live import TONE_MODES
+
+            # Seven presets: the six model pairs in order, Custom last.
+            self.assertEqual(dlg.preset_combo.count(), 7)
+            preset_ids = [
+                dlg.preset_combo.itemData(i) for i in range(dlg.preset_combo.count())
+            ]
+            self.assertEqual(
+                preset_ids,
+                ["35-live", "35-batch", "35-mix", "t1-live", "t1-batch", "t1-mix", "custom"],
+            )
+            self.assertEqual(dlg.preset_combo.itemText(dlg.preset_combo.count() - 1), "Custom")
+            # Both model combos lead with the (none) entry (data "").
+            for combo in (dlg.preview_model_combo, dlg.output_model_combo):
+                self.assertEqual(combo.itemText(0), "(none)")
+                self.assertEqual(combo.itemData(0), "")
+
+            # Selecting t1-mix fills both combos and summarizes as Mix.
+            dlg.preset_combo.setCurrentIndex(dlg.preset_combo.findData("t1-mix"))
+            app.processEvents()
+            self.assertEqual(
+                SettingsDialog._combo_value(dlg.preview_model_combo),
+                "gemini-transcribe-live-1",
+            )
+            self.assertEqual(
+                SettingsDialog._combo_value(dlg.output_model_combo),
+                "gemini-transcribe-1",
+            )
+            self.assertIn("Mix", dlg.mode_summary.text())
+
+            # Manually editing the preview model flips the preset to Custom.
+            dlg.preview_model_combo.setCurrentText("gemini-2.0-flash")
+            app.processEvents()
+            self.assertEqual(dlg.preset_combo.currentData(), "custom")
+
+            # Tone combo carries the five modes in order.
+            tone_ids = [dlg.tone_combo.itemData(i) for i in range(dlg.tone_combo.count())]
+            self.assertEqual(tone_ids, ["off", "professional", "humanizer", "casual", "concise"])
+            self.assertEqual(tone_ids, list(TONE_MODES))
+        finally:
+            dlg.close()
+
+    def test_47_settings_moved_widgets_help_and_none_save(self):
+        """Cleanup rows live on Connection (tab 0); help buttons; both-(none) save blocks."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PyQt6.QtWidgets import QApplication, QPushButton
+            from self_whisper.ui.settings_dialog import SettingsDialog
+
+            app = QApplication.instance() or QApplication([])
+            self.assertIsNotNone(app)
+            dlg = SettingsDialog()
+        except Exception as e:
+            self.skipTest(f"Cannot build dialog headless: {e}")
+            return
+        try:
+            from unittest import mock
+
+            # Native correction + rewrite rows moved to the Connection tab:
+            # descendants of tab 0, not of the Language tab (tab 1).
+            tab0, tab1 = dlg.tabs.widget(0), dlg.tabs.widget(1)
+            for widget in (dlg.correct_combo, dlg.rewrite_check, dlg.rewrite_model_combo):
+                self.assertTrue(
+                    tab0.isAncestorOf(widget),
+                    f"{widget.objectName() or widget} must be on the Connection tab",
+                )
+                self.assertFalse(
+                    tab1.isAncestorOf(widget),
+                    f"{widget.objectName() or widget} must not be on the Language tab",
+                )
+
+            # Help (?) buttons exist across the dialog and HELP_TEXTS covers
+            # the Connection-card rows plus the translator.
+            help_btns = dlg.findChildren(QPushButton, "HelpBtn")
+            self.assertGreaterEqual(len(help_btns), 15)
+            for key in (
+                "api_key", "preset", "preview_model", "output_model",
+                "native_correction", "rewrite_pass", "rewrite_model",
+                "tone_changer", "translator",
+            ):
+                self.assertIn(key, SettingsDialog.HELP_TEXTS)
+                title, body = SettingsDialog.HELP_TEXTS[key]
+                self.assertTrue(title.strip())
+                self.assertTrue(body.strip())
+
+            # Both models (none): Save warns and does not accept.
+            dlg.preview_model_combo.setCurrentIndex(0)
+            dlg.output_model_combo.setCurrentIndex(0)
+            app.processEvents()
+            self.assertEqual(SettingsDialog._combo_value(dlg.preview_model_combo), "")
+            self.assertEqual(SettingsDialog._combo_value(dlg.output_model_combo), "")
+            with mock.patch("self_whisper.ui.settings_dialog.QMessageBox.warning") as warn, \
+                    mock.patch.object(dlg, "accept") as accept_mock:
+                dlg._save_values()
+            warn.assert_called_once()
+            self.assertEqual(warn.call_args[0][1], "No model selected")
+            accept_mock.assert_not_called()
+        finally:
+            dlg.close()
+
+    def test_48_settings_refresh_model_combos_filtering(self):
+        """_refresh_model_combos role-filters fetched models and keeps typed values."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PyQt6.QtWidgets import QApplication
+            from self_whisper.ui.settings_dialog import SettingsDialog
+
+            app = QApplication.instance() or QApplication([])
+            self.assertIsNotNone(app)
+            dlg = SettingsDialog()
+        except Exception as e:
+            self.skipTest(f"Cannot build dialog headless: {e}")
+            return
+        try:
+            # Typed (not-yet-listed) values in all three combos.
+            dlg.preview_model_combo.setCurrentText("my-typed-live-model")
+            dlg.output_model_combo.setCurrentText("my-typed-output-model")
+            dlg.rewrite_model_combo.setCurrentText("my-typed-rewrite-model")
+            app.processEvents()
+
+            dlg._refresh_model_combos([
+                "gemini-transcribe-live-1",
+                "gemini-transcribe-1",
+                "gemini-3.5-transcribe-live",
+                "gemini-3.5-transcribe",
+                "gemini-2.0-flash",
+                "gemini-2.0-flash-lite",
+                "gemini-3.5-flash-lite",
+            ])
+            app.processEvents()
+
+            def texts(combo):
+                return [combo.itemText(i) for i in range(combo.count())]
+
+            preview_items, output_items = texts(dlg.preview_model_combo), texts(dlg.output_model_combo)
+            rewrite_items = texts(dlg.rewrite_model_combo)
+            # Preview keeps live-capable models only (no batch twins).
+            self.assertIn("gemini-transcribe-live-1", preview_items)
+            self.assertIn("gemini-2.0-flash", preview_items)
+            self.assertNotIn("gemini-transcribe-1", preview_items)
+            self.assertNotIn("gemini-3.5-transcribe", preview_items)
+            # Output keeps everything except live-transcribe models.
+            self.assertIn("gemini-transcribe-1", output_items)
+            self.assertIn("gemini-3.5-transcribe", output_items)
+            self.assertNotIn("gemini-transcribe-live-1", output_items)
+            self.assertNotIn("gemini-3.5-transcribe-live", output_items)
+            # Preview/output combos still lead with (none).
+            self.assertEqual(preview_items[0], "(none)")
+            self.assertEqual(output_items[0], "(none)")
+            # Rewrite combo excludes every transcribe-named model.
+            self.assertTrue(rewrite_items)
+            self.assertTrue(all("transcribe" not in name for name in rewrite_items))
+            self.assertIn("gemini-3.5-flash-lite", rewrite_items)
+            # Typed custom values survive the refresh.
+            self.assertEqual(dlg.preview_model_combo.currentText().strip(), "my-typed-live-model")
+            self.assertEqual(dlg.output_model_combo.currentText().strip(), "my-typed-output-model")
+            self.assertEqual(dlg.rewrite_model_combo.currentText().strip(), "my-typed-rewrite-model")
         finally:
             dlg.close()
 

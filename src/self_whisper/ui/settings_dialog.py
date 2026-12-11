@@ -37,6 +37,15 @@ from PyQt6.QtWidgets import (
 
 from self_whisper.core.config import config
 from self_whisper.audio.capture import list_input_devices, AudioCaptureEngine
+from self_whisper.transcription.gemini_live import (
+    MODEL_PRESETS,
+    TONE_MODES,
+    is_live_model,
+    is_live_transcribe_model,
+    preset_for_models,
+    preset_models,
+    resolve_plan_from_models,
+)
 
 
 def create_mic_pixmap(size: int = 22, bg: str = "#27272a") -> QPixmap:
@@ -115,6 +124,248 @@ class SettingsDialog(QDialog):
     quit_requested = pyqtSignal()
     mic_level = pyqtSignal(int)  # thread-safe volume meter (audio thread -> GUI)
 
+    HELP_TEXTS = {
+        "api_key": (
+            "API key",
+            "What: Your Google AI Studio API key. Every model call (live, batch, "
+            "rewrite, tone, translation) is made with this key.\n"
+            "When you need it: Always — paste a key from Google AI Studio, then "
+            "Test Connection. Without a valid key nothing can dictate.\n"
+            "When you don't: Never optional; there is no mode that works without it.\n"
+            "Cost: The key itself is free from Google AI Studio; usage counts "
+            "against that project's limits (see API Limits). It is stored in "
+            "Windows Credential Manager when available.",
+        ),
+        "preset": (
+            "Setup preset",
+            "What: One-click preview/output model pairs (Gemini 3.5 or Gemini "
+            "Transcribe 1, in Live, Batch, or Mix).\n"
+            "When you need it: For a quick, known-good setup — pick a preset and "
+            "both model rows are filled for you.\n"
+            "Custom = your manual pair: choosing Custom, or changing/typing a "
+            "preview or output model yourself, switches the preset to Custom.\n"
+            "When you don't: If your manual preview/output pair is already right, "
+            "leave it on Custom.\n"
+            "Cost: A preset itself costs nothing; the mode it selects decides the "
+            "calls (Mix = 2 API calls per dictation, Live/Batch = 1).",
+        ),
+        "preview_model": (
+            "Preview model",
+            "What: The live model that streams and types as you speak — this types "
+            "live into the app/preview while you talk.\n"
+            "When you need it: Live and Mix modes. In Live its text is final; in "
+            "Mix it is the dimmed live preview replaced by the batch final on stop.\n"
+            "When you don't: Batch-only setups — set it to (none) and there is no "
+            "live typing; recording is transcribed whole when you stop.\n"
+            "Cost: 1 live stream per dictation (plus the batch call in Mix).",
+        ),
+        "output_model": (
+            "Output model",
+            "What: The batch model that transcribes the whole clip when you stop.\n"
+            "When you need it: Batch and Mix modes — it produces the final text.\n"
+            "When you don't: In Live-only it is only the rescue/fallback: it is "
+            "used only if the live stream returns nothing. Setting both a preview "
+            "and an output model is recommended for best final accuracy (Mix).\n"
+            "Cost: 1 request per dictation (the second call in Mix).",
+        ),
+        "native_correction": (
+            "Native correction",
+            "What: Correction built into the voice/transcribe models themselves — "
+            "High and Normal use the native SMART mode (filler/stutter cleanup "
+            "and punctuation), Verbatim keeps exact words.\n"
+            "When you need it: Always a choice, but it needs no separate service.\n"
+            "When you don't: Pick Verbatim when you want exact wording dictated "
+            "for quotes/code; SMART vs verbatim is the whole choice.\n"
+            "Cost: No extra API call — built into the voice models.",
+        ),
+        "correction": (
+            "Native correction",
+            "What: Correction built into the voice/transcribe models themselves — "
+            "High and Normal use the native SMART mode (filler/stutter cleanup "
+            "and punctuation), Verbatim keeps exact words.\n"
+            "When you need it: Always a choice, but it needs no separate service.\n"
+            "When you don't: Pick Verbatim for exact wording; SMART vs verbatim "
+            "is the whole choice.\n"
+            "Cost: No extra API call — built into the voice models.",
+        ),
+        "rewrite_pass": (
+            "Rewrite pass",
+            "What: An extra pass over the whole finalized phrase that fixes "
+            "language/script issues across the full sentence (wrong-script words, "
+            "script mixing in Bangla/English speech).\n"
+            "When you need it: When whole-phrase script fixes matter, or with "
+            "Batch/Verbatim output that has no native cleanup.\n"
+            "When you don't: In Mix with SMART (High/Normal) native correction it "
+            "is usually less needed, because the batch final already cleaned the "
+            "phrase up.\n"
+            "Cost: +1 extra API call and a short delay per dictation.",
+        ),
+        "rewrite": (
+            "Rewrite pass",
+            "What: An extra pass over the whole finalized phrase that fixes "
+            "language/script issues across the full sentence.\n"
+            "When you need it: When whole-phrase script fixes matter.\n"
+            "When you don't: In Mix with SMART native correction it is usually "
+            "less needed.\n"
+            "Cost: +1 extra API call and a short delay per dictation.",
+        ),
+        "rewrite_model": (
+            "Rewrite model",
+            "What: The (text/REST) model used for the post-dictation passes — "
+            "rewrite, tone changer, and translator.\n"
+            "When you need it: Only when Rewrite pass, Tone changer, or "
+            "Translator is on. Not needed otherwise — with all three off this "
+            "model is never called.\n"
+            "When you don't: Leave the default when no post-pass is on; in Mix "
+            "it is often unnecessary because the batch final is already clean.\n"
+            "Cost: 1 API call per active post-pass (rewrite/tone/translation).",
+        ),
+        "tone": (
+            "Tone changer",
+            "What: Rewrites the finished dictation in a chosen tone — Professional, "
+            "Humanizer, Casual, or Concise (Off = no tone change).\n"
+            "When you need it: Professional is best for professional "
+            "messages/conversations (polite, work-ready); Humanizer keeps your "
+            "voice natural while removing robotic phrasing.\n"
+            "When you don't: Off when you want your words exactly as spoken.\n"
+            "Cost: Needs the rewrite model set, plus 1 extra API call per dictation.",
+        ),
+        "tone_changer": (
+            "Tone changer",
+            "What: Rewrites the finished dictation in a chosen tone — Professional, "
+            "Humanizer, Casual, or Concise.\n"
+            "When you need it: Professional for professional messages/conversations; "
+            "Humanizer keeps your voice natural.\n"
+            "When you don't: Off when you want your words exactly as spoken.\n"
+            "Cost: Needs the rewrite model set, plus 1 extra API call per dictation.",
+        ),
+        "translator": (
+            "Translator",
+            "What: Translates the meaning of the whole phrase into the selected "
+            "language after dictation ends.\n"
+            "When you need it: Only with a single-language mode (Bangla Only or "
+            "English Only) — it needs the rewrite model + single-language mode.\n"
+            "When you don't: Off (default) transcribes in the selected language/"
+            "script without changing meaning; mixed modes (Bangla primary/Auto) "
+            "skip translation even if this is on.\n"
+            "Cost: 1 extra API call with the rewrite model per dictation.",
+        ),
+        "injection": (
+            "Text Injection",
+            "What: How finished text reaches the app you are dictating into — "
+            "live typing vs block paste.\n"
+            "Live typing writes into the app as you speak (natural in chat/doc "
+            "boxes, but the caret/apps see keystrokes arrive live).\n"
+            "Block paste pastes the finished text once when you stop (safer in "
+            "terminals, password fields, and apps that mishandle fast typing).\n"
+            "When you don't need live typing: Batch mode has nothing live to type.\n"
+            "Cost: No extra API call either way.",
+        ),
+        "text_injection": (
+            "Text Injection",
+            "What: How finished text reaches the app — live typing as you speak "
+            "vs block paste once when you stop.\n"
+            "When you need it: Live typing for a natural feel in normal text "
+            "boxes; block paste for terminals/password fields/sensitive apps.\n"
+            "Cost: No extra API call either way.",
+        ),
+        "preview_bubble": (
+            "Live preview bubble",
+            "What: The floating preview bubble above the bar showing the live "
+            "transcript as you speak (in Mix it is dimmed/provisional until the "
+            "batch final replaces it).\n"
+            "When you need it: To confirm the mic is hearing you and to watch "
+            "words arrive in Live/Mix.\n"
+            "When you don't: Batch-only has no live text to show; turn it off for "
+            "a cleaner screen or screen-sharing.\n"
+            "Cost: None — no extra API call.",
+        ),
+        "preview": (
+            "Live preview bubble",
+            "What: The floating preview bubble above the bar showing the live "
+            "transcript as you speak (dimmed/provisional in Mix).\n"
+            "When you need it: To confirm the mic is hearing you in Live/Mix.\n"
+            "When you don't: Batch-only, or for a cleaner screen.\n"
+            "Cost: None — no extra API call.",
+        ),
+        "live_preview": (
+            "Live preview bubble",
+            "What: The floating preview bubble above the bar showing the live "
+            "transcript as you speak (dimmed/provisional in Mix).\n"
+            "When you need it: To confirm the mic is hearing you in Live/Mix.\n"
+            "When you don't: Batch-only, or for a cleaner screen.\n"
+            "Cost: None — no extra API call.",
+        ),
+        "auto_hide": (
+            "Auto-hide bar",
+            "What: Hides the floating bar except while recording.\n"
+            "When you need it: For a cleaner desktop — the bar appears only while "
+            "you dictate.\n"
+            "When you don't: Leave it off if you like clicking the bar or seeing "
+            "its state at all times.\n"
+            "Cost: None.",
+        ),
+        "sound": (
+            "Sound",
+            "What: Plays a short chime when recording starts and stops.\n"
+            "When you need it: When you dictate without looking at the bar, so you "
+            "know recording began/ended.\n"
+            "When you don't: In quiet rooms, meetings, or recordings — turn it off.\n"
+            "Cost: None.",
+        ),
+        "custom_terms": (
+            "Custom terms",
+            "What: Names, spellings, and domain vocabulary (comma-separated) "
+            "given to the model to bias recognition — e.g. names, Dhaka, PyQt6, "
+            "Bangla terms.\n"
+            "When you need it: When the same proper nouns/terms keep being "
+            "misheard.\n"
+            "When you don't: For ordinary speech with no recurring special terms.\n"
+            "Cost: No extra API call — it rides along with the transcription prompt.",
+        ),
+        "custom_vocabulary": (
+            "Custom terms",
+            "What: Names and domain vocabulary (comma-separated) used to bias "
+            "recognition toward your exact spellings.\n"
+            "When you need it: When proper nouns/terms keep being misheard.\n"
+            "When you don't: For ordinary speech.\n"
+            "Cost: No extra API call.",
+        ),
+        "device": (
+            "Microphone device",
+            "What: Which audio input device Self-Whisper records from (Default "
+            "System Microphone or a specific mic/headset).\n"
+            "When you need it: When several mics/headsets are connected and the "
+            "default is the wrong one. Use Refresh after plugging a device in, "
+            "then Test Mic and speak — the meter should move.\n"
+            "When you don't: When the default system microphone is already correct.\n"
+            "Cost: None.",
+        ),
+        "vad": (
+            "Auto-stop on silence (VAD)",
+            "What: Voice activity detection — ends a toggle dictation "
+            "automatically after the chosen silence.\n"
+            "When you need it: Hands-free toggle dictation where you want the "
+            "app to stop when you stop speaking.\n"
+            "When you don't: Push-to-talk stops on key release, so VAD does not "
+            "apply there; long thoughtful pauses may be cut off if the silence "
+            "window is short.\n"
+            "Cost: None.",
+        ),
+        "shortcuts": (
+            "Shortcuts",
+            "What: The two global hotkeys — Toggle (press to start/stop) and "
+            "Push-to-talk (hold to talk). Both shortcuts are always active at "
+            "the same time; there is no mode to pick.\n"
+            "When you need it: Click Record, then press the keys you want; Esc "
+            "cancels capture. Releasing push-to-talk only stops a session it "
+            "started, so it can never cut off a toggle dictation.\n"
+            "Reset to Defaults restores ctrl+shift+space (toggle) and f8 "
+            "(push-to-talk).\n"
+            "Cost: None.",
+        ),
+    }
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Self-Whisper Settings")
@@ -127,6 +378,7 @@ class SettingsDialog(QDialog):
         self._capture_target = None
         self._capture_button = None
         self.mic_level.connect(self._set_meter)
+        self._applying_preset = False
         self._init_styling()
         self._init_ui()
         self._load_values()
@@ -310,6 +562,20 @@ class SettingsDialog(QDialog):
                 border-color: #ef4444;
                 color: #ffffff;
             }
+            QPushButton#HelpBtn {
+                background-color: #1c1c20;
+                border: 1px solid #3f3f46;
+                border-radius: 9px;
+                color: #a1a1aa;
+                padding: 0px;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            QPushButton#HelpBtn:hover {
+                background-color: #27272a;
+                border-color: #52525b;
+                color: #fafafa;
+            }
             QProgressBar {
                 background-color: #09090b;
                 border: 1px solid #27272a;
@@ -395,6 +661,119 @@ class SettingsDialog(QDialog):
         combo.setMinimumWidth(0)
         combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         return combo
+
+    def _help_button(self, key, parent=None) -> QPushButton:
+        btn = QPushButton("?", parent if parent is not None else self)
+        btn.setObjectName("HelpBtn")
+        btn.setFixedSize(18, 18)
+        btn.setToolTip("What is this?")
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.clicked.connect(lambda _checked=False, k=key: self._show_help(k))
+        return btn
+
+    def _show_help(self, key):
+        title, body = self.HELP_TEXTS.get(key, (key, key))
+        QMessageBox.information(self, title, body)
+
+    @staticmethod
+    def _combo_value(combo) -> str:
+        if combo is None:
+            return ""
+        text = combo.currentText().strip()
+        idx = combo.currentIndex()
+        if idx >= 0:
+            # Editable combos keep a stale index when text is typed or set via
+            # setCurrentText: the visible text wins when it diverges from the
+            # selected item; otherwise the item data is the effective value.
+            try:
+                item_text = combo.itemText(idx).strip()
+            except Exception:
+                item_text = text
+            if text and text != item_text:
+                return "" if text == "(none)" else text
+            data = combo.itemData(idx)
+            if data is not None:
+                value = str(data).strip()
+                return "" if value == "(none)" else value
+        return "" if text == "(none)" else text
+
+    @staticmethod
+    def _set_model_combo_value(combo, value):
+        value = str(value or "").strip()
+        for i in range(combo.count()):
+            data = combo.itemData(i)
+            if data is not None and str(data).strip() == value:
+                combo.setCurrentIndex(i)
+                return
+        for i in range(combo.count()):
+            if combo.itemText(i).strip() == value:
+                combo.setCurrentIndex(i)
+                return
+        combo.setCurrentText(value or "(none)")
+
+    def _update_mode_summary(self):
+        if not hasattr(self, "mode_summary"):
+            return
+        if not hasattr(self, "preview_model_combo") or not hasattr(self, "output_model_combo"):
+            return
+        preview = self._combo_value(self.preview_model_combo)
+        output = self._combo_value(self.output_model_combo)
+        engine, _live_model, _batch_model = resolve_plan_from_models(preview, output)
+        if engine == "mix":
+            text = "Mode: Mix — dimmed live preview + batch final on stop (2 API calls per dictation)."
+        elif engine == "live":
+            text = "Mode: Live — streams as you speak (batch model only rescues if the stream returns nothing)."
+        elif engine == "batch":
+            text = "Mode: Batch — records first, transcribes the whole clip when you stop (no live typing)."
+        else:
+            text = "Mode: none — pick a preview model, an output model, or both."
+        self.mode_summary.setText(text)
+
+    def _on_preset_changed(self, index=None):
+        if getattr(self, "_applying_preset", False):
+            return
+        if not hasattr(self, "preset_combo"):
+            return
+        preset_id = None
+        if index is not None:
+            try:
+                if 0 <= int(index) < self.preset_combo.count():
+                    preset_id = self.preset_combo.itemData(int(index))
+            except Exception:
+                preset_id = None
+        if preset_id is None:
+            preset_id = self.preset_combo.currentData()
+        if not preset_id or preset_id == "custom":
+            self._update_mode_summary()
+            return
+        preview, output = preset_models(str(preset_id))
+        self._applying_preset = True
+        try:
+            self._set_model_combo_value(self.preview_model_combo, preview)
+            self._set_model_combo_value(self.output_model_combo, output)
+        finally:
+            self._applying_preset = False
+        self._update_mode_summary()
+
+    def _on_preview_output_changed(self, text=None):
+        if getattr(self, "_applying_preset", False):
+            return
+        if not hasattr(self, "preset_combo"):
+            return
+        # Sync a stale editable-combo index when the typed/set text exactly
+        # matches an existing item (setCurrentText does not move the index).
+        sender = self.sender()
+        if sender is not None and text:
+            try:
+                match_idx = sender.findText(str(text).strip())
+                if match_idx >= 0 and match_idx != sender.currentIndex():
+                    sender.setCurrentIndex(match_idx)
+            except Exception:
+                pass
+        idx = self.preset_combo.findData("custom")
+        if idx != -1 and self.preset_combo.currentIndex() != idx:
+            self.preset_combo.setCurrentIndex(idx)
+        self._update_mode_summary()
 
     def _open_selfstudy_site(self):
         QDesktopServices.openUrl(QUrl("https://www.selfstudy.xyz"))
@@ -537,72 +916,159 @@ class SettingsDialog(QDialog):
         self.show_key_btn.setToolTip("Show / Hide API Key")
         self.show_key_btn.clicked.connect(self._toggle_key_visibility)
         key_row.addWidget(self.show_key_btn)
+        key_row.addWidget(self._help_button("api_key", tab))
         cl.addLayout(key_row)
 
         self.key_storage_hint = QLabel("", tab)
         self.key_storage_hint.setProperty("class", "hint")
         cl.addWidget(self.key_storage_hint)
 
-        model_row = QHBoxLayout()
-        model_row.setSpacing(8)
-        model_row.addWidget(self._row_label("Model:", tab))
-        self.model_combo = self._compact_combo(QComboBox(tab))
-        self.model_combo.setEditable(True)
-        self.model_combo.addItems([
-            "gemini-transcribe-live-1",
-            "gemini-transcribe-1",
-            "gemini-3.5-transcribe-live",
-            "gemini-2.0-flash",
-        ])
-        self.model_combo.setToolTip(
-            "gemini-transcribe-live-1: streams live while you speak (text appears as you talk).\n"
-            "gemini-transcribe-1: batch model — records first, transcribes when you stop "
-            "(no live typing; also used automatically if the live stream fails)."
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(8)
+        preset_row.addWidget(self._row_label("Setup preset:", tab))
+        self.preset_combo = self._compact_combo(QComboBox(tab))
+        self.preset_combo.setObjectName("preset_combo")
+        for _preset_id, _label, _preview, _output in MODEL_PRESETS:
+            self.preset_combo.addItem(_label, _preset_id)
+        self.preset_combo.addItem("Custom", "custom")
+        self.preset_combo.setToolTip(
+            "One-click preview/output model pairs. Changing a model below "
+            "switches this to Custom."
         )
-        model_row.addWidget(self.model_combo, 1)
+        preset_row.addWidget(self.preset_combo, 1)
+        preset_row.addWidget(self._help_button("preset", tab))
         self.test_btn = QPushButton("Test Connection", tab)
         self.test_btn.setObjectName("ActionBtn")
         self.test_btn.setFixedWidth(132)
         self.test_btn.clicked.connect(self._test_api_key)
-        model_row.addWidget(self.test_btn)
-        cl.addLayout(model_row)
+        preset_row.addWidget(self.test_btn)
+        cl.addLayout(preset_row)
 
-        self.model_hint = QLabel(
-            "Live 1 streams as you speak · Transcribe 1 (batch) transcribes when you stop "
-            "and is also the automatic fallback if a live stream returns nothing.",
-            tab,
+        preview_row = QHBoxLayout()
+        preview_row.setSpacing(8)
+        preview_row.addWidget(self._row_label("Preview model:", tab))
+        self.preview_model_combo = self._compact_combo(QComboBox(tab))
+        self.preview_model_combo.setObjectName("preview_model_combo")
+        self.preview_model_combo.setEditable(True)
+        self.preview_model_combo.addItem("(none)", "")
+        for _name in [
+            "gemini-transcribe-live-1",
+            "gemini-3.5-transcribe-live",
+            "gemini-2.0-flash",
+        ]:
+            self.preview_model_combo.addItem(_name, _name)
+        self.preview_model_combo.setToolTip(
+            "Live preview model: streams and types as you speak. Needed for "
+            "Live/Mix; set to (none) for Batch-only."
         )
-        self.model_hint.setObjectName("model_hint")
-        self.model_hint.setProperty("class", "hint")
-        self.model_hint.setWordWrap(True)
-        cl.addWidget(self.model_hint)
+        preview_row.addWidget(self.preview_model_combo, 1)
+        preview_row.addWidget(self._help_button("preview_model", tab))
+        _preview_spacer = QWidget(tab)
+        _preview_spacer.setFixedWidth(112)
+        preview_row.addWidget(_preview_spacer)
+        cl.addLayout(preview_row)
 
-        engine_row = QHBoxLayout()
-        engine_row.setSpacing(8)
-        engine_row.addWidget(self._row_label("Engine:", tab))
-        self.engine_combo = self._compact_combo(QComboBox(tab))
-        self.engine_combo.setObjectName("engine_combo")
-        self.engine_combo.addItem("Gemini Transcribe Live", "live")
-        self.engine_combo.addItem("Gemini Transcribe (Non-Live)", "batch")
-        self.engine_combo.addItem("Gemini Transcribe Mix", "mix")
-        self.engine_combo.setToolTip(
-            "Live: gemini-transcribe-live-1 streams and types as you speak; that text is final.\n"
-            "Non-Live: records first, gemini-transcribe-1 transcribes the whole clip when you stop (no live typing).\n"
-            "Mix: live preview while you speak (dimmed in the preview bubble), then "
-            "gemini-transcribe-1 replaces it on stop (preview kept if the batch call fails)."
+        output_row = QHBoxLayout()
+        output_row.setSpacing(8)
+        output_row.addWidget(self._row_label("Output model:", tab))
+        self.output_model_combo = self._compact_combo(QComboBox(tab))
+        self.output_model_combo.setObjectName("output_model_combo")
+        self.output_model_combo.setEditable(True)
+        self.output_model_combo.addItem("(none)", "")
+        for _name in [
+            "gemini-transcribe-1",
+            "gemini-3.5-transcribe",
+            "gemini-2.0-flash",
+            "gemini-2.0-flash-lite",
+        ]:
+            self.output_model_combo.addItem(_name, _name)
+        self.output_model_combo.setToolTip(
+            "Batch/output model: transcribes the whole clip when you stop. "
+            "Needed for Batch/Mix; in Live-only it rescues an empty stream."
         )
-        engine_row.addWidget(self.engine_combo, 1)
-        cl.addLayout(engine_row)
+        output_row.addWidget(self.output_model_combo, 1)
+        output_row.addWidget(self._help_button("output_model", tab))
+        _output_spacer = QWidget(tab)
+        _output_spacer.setFixedWidth(112)
+        output_row.addWidget(_output_spacer)
+        cl.addLayout(output_row)
 
-        self.engine_hint = QLabel(
-            "Mix previews live (dimmed) and finalizes with the batch model on stop — "
-            "two API calls per dictation. Live is one stream; Non-Live is one request.",
-            tab,
+        self.mode_summary = QLabel("", tab)
+        self.mode_summary.setObjectName("mode_summary")
+        self.mode_summary.setProperty("class", "hint")
+        self.mode_summary.setWordWrap(True)
+        cl.addWidget(self.mode_summary)
+
+        native_row = QHBoxLayout()
+        native_row.setSpacing(8)
+        native_row.addWidget(self._row_label("Native correction:", tab))
+        self.correct_combo = self._compact_combo(QComboBox(tab))
+        self.correct_combo.addItem("High: fix grammar, stutters, punctuate", "high")
+        self.correct_combo.addItem("Normal: punctuation only", "normal")
+        self.correct_combo.addItem("Verbatim: exact words", "verbatim")
+        native_row.addWidget(self.correct_combo, 1)
+        native_row.addWidget(self._help_button("native_correction", tab))
+        cl.addLayout(native_row)
+
+        rewrite_pass_row = QHBoxLayout()
+        rewrite_pass_row.setSpacing(8)
+        rewrite_pass_row.addWidget(self._row_label("Rewrite pass:", tab))
+        self.rewrite_check = QCheckBox("Rewrite full phrase after dictation ends", tab)
+        self.rewrite_check.setToolTip(
+            "Runs a second AI pass over the whole finalized phrase to fix "
+            "language/dual-language (script) issues. Adds a short delay and "
+            "one extra API call per dictation."
         )
-        self.engine_hint.setObjectName("engine_hint")
-        self.engine_hint.setProperty("class", "hint")
-        self.engine_hint.setWordWrap(True)
-        cl.addWidget(self.engine_hint)
+        rewrite_pass_row.addWidget(self.rewrite_check)
+        rewrite_pass_row.addWidget(self._help_button("rewrite_pass", tab))
+        rewrite_pass_row.addStretch(1)
+        cl.addLayout(rewrite_pass_row)
+
+        rewrite_model_row = QHBoxLayout()
+        rewrite_model_row.setSpacing(8)
+        rewrite_model_row.addWidget(self._row_label("Rewrite model:", tab))
+        self.rewrite_model_combo = self._compact_combo(QComboBox(tab))
+        self.rewrite_model_combo.setEditable(True)
+        self.rewrite_model_combo.addItems([
+            "gemini-3.5-flash-lite",
+            "gemini-2.0-flash",
+            "gemini-2.0-flash-lite",
+            "gemini-1.5-flash",
+        ])
+        self.rewrite_model_combo.setToolTip("REST model used for the rewrite pass.")
+        rewrite_model_row.addWidget(self.rewrite_model_combo, 1)
+        self.fetch_models_btn = QPushButton("Fetch Models", tab)
+        self.fetch_models_btn.setFixedWidth(132)
+        self.fetch_models_btn.setToolTip(
+            "List models from your API key and refresh both model dropdowns."
+        )
+        self.fetch_models_btn.clicked.connect(self._fetch_rewrite_models)
+        rewrite_model_row.addWidget(self.fetch_models_btn)
+        rewrite_model_row.addWidget(self._help_button("rewrite_model", tab))
+        cl.addLayout(rewrite_model_row)
+
+        tone_row = QHBoxLayout()
+        tone_row.setSpacing(8)
+        tone_row.addWidget(self._row_label("Tone changer:", tab))
+        self.tone_combo = self._compact_combo(QComboBox(tab))
+        self.tone_combo.setObjectName("tone_combo")
+        self.tone_combo.addItem("Off", "off")
+        self.tone_combo.addItem("Professional", "professional")
+        self.tone_combo.addItem("Humanizer", "humanizer")
+        self.tone_combo.addItem("Casual", "casual")
+        self.tone_combo.addItem("Concise", "concise")
+        self.tone_combo.setToolTip(
+            "Rewrite the finished dictation in this tone (uses the rewrite model, "
+            "one extra call). Off = no tone change."
+        )
+        tone_row.addWidget(self.tone_combo, 1)
+        tone_row.addWidget(self._help_button("tone", tab))
+        cl.addLayout(tone_row)
+
+        self.preset_combo.currentIndexChanged.connect(self._on_preset_changed)
+        self.preset_combo.activated.connect(self._on_preset_changed)
+        self.preview_model_combo.currentTextChanged.connect(self._on_preview_output_changed)
+        self.output_model_combo.currentTextChanged.connect(self._on_preview_output_changed)
         layout.addWidget(card)
 
         hint = QLabel("Get a free key from Google AI Studio, paste it above, then Test Connection.", tab)
@@ -650,50 +1116,28 @@ class SettingsDialog(QDialog):
         form.setHorizontalSpacing(12)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
 
-        self.correct_combo = self._compact_combo(QComboBox(tab))
-        self.correct_combo.addItem("High: fix grammar, stutters, punctuate", "high")
-        self.correct_combo.addItem("Normal: punctuation only", "normal")
-        self.correct_combo.addItem("Verbatim: exact words", "verbatim")
-        form.addRow("Auto-correction:", self.correct_combo)
-
         self.sound_check = QCheckBox("Play chime on recording start/stop", tab)
-        form.addRow("Sound:", self.sound_check)
+        _sound_cell = QWidget(tab)
+        _sound_layout = QHBoxLayout(_sound_cell)
+        _sound_layout.setContentsMargins(0, 0, 0, 0)
+        _sound_layout.setSpacing(8)
+        _sound_layout.addWidget(self.sound_check)
+        _sound_layout.addWidget(self._help_button("sound", tab))
+        _sound_layout.addStretch(1)
+        form.addRow("Sound:", _sound_cell)
 
         self.vocab_input = QLineEdit(tab)
         self.vocab_input.setPlaceholderText("e.g. Self Study, Dhaka, PyQt6, নাম, প্রজেক্ট (comma-separated)")
         self.vocab_input.setToolTip(
             "Custom names, technical terms, or domain vocabulary to guide accurate spelling."
         )
-        form.addRow("Custom terms:", self.vocab_input)
-
-        self.rewrite_check = QCheckBox("Rewrite full phrase after dictation ends", tab)
-        self.rewrite_check.setToolTip(
-            "Runs a second AI pass over the whole finalized phrase to fix "
-            "language/dual-language (script) issues. Adds a short delay and "
-            "one extra API call per dictation."
-        )
-        form.addRow("Rewrite:", self.rewrite_check)
-
-        rewrite_row = QHBoxLayout()
-        rewrite_row.setSpacing(8)
-        self.rewrite_model_combo = self._compact_combo(QComboBox(tab))
-        self.rewrite_model_combo.setEditable(True)
-        self.rewrite_model_combo.addItems([
-            "gemini-3.5-flash-lite",
-            "gemini-2.0-flash",
-            "gemini-2.0-flash-lite",
-            "gemini-1.5-flash",
-        ])
-        self.rewrite_model_combo.setToolTip("REST model used for the rewrite pass.")
-        rewrite_row.addWidget(self.rewrite_model_combo, 1)
-        self.fetch_models_btn = QPushButton("Fetch Models", tab)
-        self.fetch_models_btn.setFixedWidth(132)
-        self.fetch_models_btn.setToolTip(
-            "List models from your API key and refresh both model dropdowns."
-        )
-        self.fetch_models_btn.clicked.connect(self._fetch_rewrite_models)
-        rewrite_row.addWidget(self.fetch_models_btn)
-        form.addRow("Rewrite model:", rewrite_row)
+        _vocab_cell = QWidget(tab)
+        _vocab_layout = QHBoxLayout(_vocab_cell)
+        _vocab_layout.setContentsMargins(0, 0, 0, 0)
+        _vocab_layout.setSpacing(8)
+        _vocab_layout.addWidget(self.vocab_input, 1)
+        _vocab_layout.addWidget(self._help_button("custom_terms", tab))
+        form.addRow("Custom terms:", _vocab_cell)
         cl.addLayout(form)
         layout.addWidget(card)
 
@@ -714,11 +1158,16 @@ class SettingsDialog(QDialog):
             "Bangla Only or English Only. Mixed modes skip translation."
         )
         tform.addWidget(self.translator_check)
+        tform.addWidget(self._help_button("translator", tab))
         tform.addStretch(1)
         clT.addLayout(tform)
         layout.addWidget(cardT)
 
-        card2, cl2 = self._create_card("Dictation Engine", tab)
+        card2, cl2 = self._create_card("Text Injection", tab)
+        _injection_help_row = QHBoxLayout()
+        _injection_help_row.addStretch(1)
+        _injection_help_row.addWidget(self._help_button("injection", tab))
+        cl2.addLayout(_injection_help_row)
         self.typewriter_radio = QRadioButton("Live typing (writes into the app as you speak)", tab)
         self.smart_paste_radio = QRadioButton("Block paste (paste once when you stop)", tab)
         self.inject_btn_group = QButtonGroup(tab)
@@ -730,12 +1179,22 @@ class SettingsDialog(QDialog):
 
         card3, cl3 = self._create_card("Floating Bar", tab)
         self.auto_hide_check = QCheckBox("Auto-hide bar (show only while recording)", tab)
-        cl3.addWidget(self.auto_hide_check)
+        _auto_hide_row = QHBoxLayout()
+        _auto_hide_row.setSpacing(8)
+        _auto_hide_row.addWidget(self.auto_hide_check)
+        _auto_hide_row.addWidget(self._help_button("auto_hide", tab))
+        _auto_hide_row.addStretch(1)
+        cl3.addLayout(_auto_hide_row)
         self.preview_check = QCheckBox("Show live transcript preview bubble above floating bar", tab)
         self.preview_check.setToolTip(
             "Displays a floating caption bubble above the bar as you speak."
         )
-        cl3.addWidget(self.preview_check)
+        _preview_row = QHBoxLayout()
+        _preview_row.setSpacing(8)
+        _preview_row.addWidget(self.preview_check)
+        _preview_row.addWidget(self._help_button("preview_bubble", tab))
+        _preview_row.addStretch(1)
+        cl3.addLayout(_preview_row)
         pos_row = QHBoxLayout()
         pos_row.addWidget(QLabel("Bar lives in the bottom-right corner.", tab), 1)
         self.reset_hud_btn = QPushButton("Reset Position", tab)
@@ -772,6 +1231,7 @@ class SettingsDialog(QDialog):
         self.test_mic_btn.setFixedWidth(100)
         self.test_mic_btn.clicked.connect(self._toggle_mic_test)
         dev_row.addWidget(self.test_mic_btn)
+        dev_row.addWidget(self._help_button("device", tab))
         cl.addLayout(dev_row)
 
         meter_row = QHBoxLayout()
@@ -809,6 +1269,7 @@ class SettingsDialog(QDialog):
         self.vad_silence_combo.addItem("3.5 s", 3500)
         self.vad_silence_combo.setToolTip("How long silence ends the dictation.")
         vad_row.addWidget(self.vad_silence_combo)
+        vad_row.addWidget(self._help_button("vad", tab))
         vad_row.addStretch(1)
         cl.addLayout(vad_row)
 
@@ -858,6 +1319,7 @@ class SettingsDialog(QDialog):
 
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
+        btn_row.addWidget(self._help_button("shortcuts", tab))
         self.hotkey_defaults_btn = QPushButton("Reset to Defaults", tab)
         self.hotkey_defaults_btn.clicked.connect(self._reset_hotkey_defaults)
         btn_row.addWidget(self.hotkey_defaults_btn)
@@ -1249,16 +1711,48 @@ class SettingsDialog(QDialog):
 
     def _refresh_model_combos(self, names: list):
         """Replaces model combo items with API-fetched models, keeping typed text."""
-        for combo in (self.model_combo, self.rewrite_model_combo):
-            current = combo.currentText().strip()
+        names = list(names or [])
+        groups = []  # (combo, items, is_preview_or_output)
+        if hasattr(self, "preview_model_combo"):
+            groups.append((
+                self.preview_model_combo,
+                [n for n in names if is_live_model(n)],
+                True,
+            ))
+        if hasattr(self, "output_model_combo"):
+            groups.append((
+                self.output_model_combo,
+                [n for n in names if not is_live_transcribe_model(n)],
+                True,
+            ))
+        if hasattr(self, "rewrite_model_combo"):
+            rewrite_items = [n for n in names if "transcribe" not in n]
+            if not rewrite_items:
+                rewrite_items = list(names)
+            groups.append((self.rewrite_model_combo, rewrite_items, False))
+
+        for combo, items, is_model_combo in groups:
+            value = self._combo_value(combo)
             combo.blockSignals(True)
             try:
                 combo.clear()
-                combo.addItems(names)
+                if is_model_combo:
+                    combo.addItem("(none)", "")
+                    for name in items:
+                        combo.addItem(name, name)
+                else:
+                    combo.addItems(items)
+                if is_model_combo:
+                    self._set_model_combo_value(combo, value)
+                elif value:
+                    self._set_model_combo_value(combo, value)
+                elif combo.count():
+                    combo.setCurrentIndex(0)
             finally:
                 combo.blockSignals(False)
-            if current:
-                combo.setCurrentText(current)
+
+        if hasattr(self, "mode_summary"):
+            self._update_mode_summary()
 
     def _load_values(self):
         # API key: vault first, legacy config file second (one-time migration).
@@ -1276,11 +1770,30 @@ class SettingsDialog(QDialog):
             self.api_key_input.setText(vault_key or config.get("api_key", ""))
         except Exception:
             self.api_key_input.setText(config.get("api_key", ""))
-        self.model_combo.setCurrentText(config.get("model", "gemini-transcribe-live-1"))
-        engine_idx = self.engine_combo.findData(
-            str(config.get("transcription_engine", "live") or "live").strip().lower()
-        )
-        self.engine_combo.setCurrentIndex(engine_idx if engine_idx != -1 else 0)
+        _preview_val = str(config.get("preview_model", "") or "").strip()
+        _output_val = str(config.get("output_model", "") or "").strip()
+        self._applying_preset = True
+        try:
+            self._set_model_combo_value(self.preview_model_combo, _preview_val)
+            self._set_model_combo_value(self.output_model_combo, _output_val)
+            _preset_id = preset_for_models(_preview_val, _output_val)
+            _preset_idx = self.preset_combo.findData(_preset_id)
+            if _preset_idx != -1:
+                self.preset_combo.setCurrentIndex(_preset_idx)
+            else:
+                _custom_idx = self.preset_combo.findData("custom")
+                if _custom_idx != -1:
+                    self.preset_combo.setCurrentIndex(_custom_idx)
+        finally:
+            self._applying_preset = False
+
+        _tone_idx = self.tone_combo.findData(config.get("tone_mode", "off") or "off")
+        if _tone_idx != -1:
+            self.tone_combo.setCurrentIndex(_tone_idx)
+        else:
+            _off_idx = self.tone_combo.findData("off")
+            if _off_idx != -1:
+                self.tone_combo.setCurrentIndex(_off_idx)
 
         cor_idx = self.correct_combo.findData(config.get("correction_level", "high"))
         if cor_idx != -1:
@@ -1325,7 +1838,19 @@ class SettingsDialog(QDialog):
                     self.device_combo.setCurrentIndex(i)
                     break
 
+        if hasattr(self, "mode_summary"):
+            self._update_mode_summary()
+
     def _save_values(self):
+        preview = self._combo_value(self.preview_model_combo)
+        output = self._combo_value(self.output_model_combo)
+        eng, live_m, batch_m = resolve_plan_from_models(preview, output)
+        if not eng:
+            QMessageBox.warning(
+                self, "No model selected",
+                "Pick a preview model, an output model, or both before saving.",
+            )
+            return
         self._stop_key_capture(silent=True)
         self._stop_mic_test()
 
@@ -1357,8 +1882,12 @@ class SettingsDialog(QDialog):
 
         updates = {
             "api_key": stored_key,
-            "model": self.model_combo.currentText().strip(),
-            "transcription_engine": self.engine_combo.currentData() or "live",
+            "preview_model": preview,
+            "output_model": output,
+            "tone_mode": self.tone_combo.currentData() or "off",
+            "model": live_m or batch_m or config.get("model", ""),
+            "transcription_engine": eng,
+            "fallback_model": config.get("fallback_model", "gemini-transcribe-1"),
             # language_mode intentionally untouched: picked from bar/tray menu.
             "correction_level": self.correct_combo.currentData(),
             "custom_vocabulary": self.vocab_input.text().strip(),

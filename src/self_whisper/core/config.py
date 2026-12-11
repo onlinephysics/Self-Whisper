@@ -22,6 +22,13 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     # bubble — then the batch transcript replaces it on stop). Resolved
     # against `model`/`fallback_model` by resolve_transcription_plan().
     "transcription_engine": "live",
+    # Explicit Preview (live) / Output (batch) models selected in Settings;
+    # "" = none for that stage. Migrated from model/fallback_model/engine
+    # in load() for configs saved before these keys existed.
+    "preview_model": "",   # live/preview model, "" = none
+    "output_model": "",    # batch/output model, "" = none
+    # Rewrite-model tone pass: off|professional|humanizer|casual|concise
+    "tone_mode": "off",
 
     # Language & Auto-Correction
     # Options: "bn_primary" (Bangla primary + English), "bn_only", "en_only", "auto"
@@ -131,6 +138,47 @@ class ConfigManager:
                             else "live"
                         )
                         self.config["transcription_engine"] = engine
+                    # Preview/output migration: configs saved before the
+                    # explicit Preview/Output model keys existed derive them
+                    # from the (already migrated) engine + model/fallback.
+                    # Keyed off the SAVED dict, like the engine migration
+                    # above: the merged config already holds "" defaults,
+                    # which must not mask a saved choice (and a saved value
+                    # for one key must be kept when only the other is derived).
+                    # For legacy engine=="live" the derived output_model is
+                    # "" (NOT the batch/fallback model): storing the fallback
+                    # as output would make the preview+output resolver treat
+                    # legacy Live users as Mix. The live empty-stream fallback
+                    # remains available at runtime via fallback_model.
+                    saved_dict = saved if isinstance(saved, dict) else {}
+                    for _key in ("preview_model", "output_model"):
+                        if _key in saved_dict:
+                            self.config[_key] = str(saved_dict.get(_key) or "").strip()
+                    if "preview_model" not in saved_dict or "output_model" not in saved_dict:
+                        _engine = str(self.config.get("transcription_engine") or "").strip().lower()
+                        _model = self.config.get("model") or ""
+                        _fallback = self.config.get("fallback_model") or ""
+                        try:
+                            from self_whisper.transcription.gemini_live import resolve_transcription_plan
+
+                            _plan_engine, _live_model, _batch_model = resolve_transcription_plan(
+                                _engine, _model, _fallback
+                            )
+                            _derived_preview = _live_model if _plan_engine in ("live", "mix") else ""
+                            _derived_output = _batch_model if _engine in ("batch", "mix") else ""
+                        except Exception:
+                            _derived_preview = _model if _engine != "batch" else ""
+                            _derived_output = _fallback if _engine in ("batch", "mix") else ""
+                        if "preview_model" not in saved_dict:
+                            self.config["preview_model"] = str(_derived_preview or "").strip()
+                        if "output_model" not in saved_dict:
+                            self.config["output_model"] = str(_derived_output or "").strip()
+                    # Tone-mode sanitization (merged config, regardless of
+                    # whether the saved dict carried the key).
+                    if self.config.get("tone_mode") not in (
+                        "off", "professional", "humanizer", "casual", "concise"
+                    ):
+                        self.config["tone_mode"] = "off"
             except Exception as e:
                 print(f"[ConfigManager] Warning: Error loading config file: {e}")
         return self.config
