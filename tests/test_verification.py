@@ -1699,6 +1699,65 @@ class TestSelfWhisper(unittest.TestCase):
         finally:
             dlg.close()
 
+    def test_52_dependent_controls_gray_out(self):
+        """Rewrite-model row/VAD combo disable when nothing needs them."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PyQt6.QtWidgets import QApplication
+            from self_whisper.ui.settings_dialog import SettingsDialog
+
+            app = QApplication.instance() or QApplication([])
+            self.assertIsNotNone(app)
+            dlg = SettingsDialog()
+        except Exception as e:
+            self.skipTest(f"Cannot build dialog headless: {e}")
+            return
+        try:
+            dlg.grab()  # polish layouts even when hidden
+            app.processEvents()
+            self.assertIn(":disabled", dlg.styleSheet())
+
+            def rewrite_needed():
+                return (
+                    dlg.rewrite_model_combo.isEnabled() and dlg.fetch_models_btn.isEnabled()
+                )
+
+            # Everything off: rewrite model controls and VAD combo grayed out.
+            dlg.translator_check.setChecked(False)
+            dlg.rewrite_check.setChecked(False)
+            dlg.tone_combo.setCurrentIndex(dlg.tone_combo.findData("off"))
+            dlg.vad_check.setChecked(False)
+            app.processEvents()
+            self.assertFalse(rewrite_needed())
+            self.assertFalse(dlg.rewrite_model_label.isEnabled())
+            self.assertFalse(dlg.vad_silence_combo.isEnabled())
+
+            # Rewrite pass on -> rewrite model row live again.
+            dlg.rewrite_check.setChecked(True)
+            self.assertTrue(rewrite_needed())
+            dlg.rewrite_check.setChecked(False)
+            self.assertFalse(rewrite_needed())
+
+            # Tone changer alone also needs the rewrite model.
+            dlg.tone_combo.setCurrentIndex(dlg.tone_combo.findData("professional"))
+            self.assertTrue(rewrite_needed())
+            dlg.tone_combo.setCurrentIndex(dlg.tone_combo.findData("off"))
+            self.assertFalse(rewrite_needed())
+
+            # Translator alone also needs the rewrite model.
+            dlg.translator_check.setChecked(True)
+            self.assertTrue(rewrite_needed())
+            dlg.translator_check.setChecked(False)
+            self.assertFalse(rewrite_needed())
+
+            # VAD silence combo follows its checkbox.
+            dlg.vad_check.setChecked(True)
+            self.assertTrue(dlg.vad_silence_combo.isEnabled())
+            dlg.vad_check.setChecked(False)
+            self.assertFalse(dlg.vad_silence_combo.isEnabled())
+        finally:
+            dlg.close()
+
 
 if __name__ == "__main__":
     unittest.main()

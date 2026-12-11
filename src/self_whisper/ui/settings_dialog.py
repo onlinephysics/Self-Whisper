@@ -514,7 +514,7 @@ class SettingsDialog(QDialog):
             QDialog {
                 background-color: #09090b;
                 color: #fafafa;
-                font-family: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', Arial, sans-serif;
+                font-family: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', 'Nirmala UI', Arial, sans-serif;
                 border: 1px solid #27272a;
             }
             QTabWidget::pane {
@@ -728,7 +728,7 @@ class SettingsDialog(QDialog):
                 border: 1px solid #27272a;
                 border-radius: 8px;
                 color: #d4d4d8;
-                font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+                font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, 'Nirmala UI', monospace;
                 font-size: 11px;
                 padding: 6px;
             }
@@ -758,6 +758,24 @@ class SettingsDialog(QDialog):
             QScrollArea QScrollBar::add-page:vertical,
             QScrollArea QScrollBar::sub-page:vertical {
                 background: none;
+            }
+            QLabel:disabled {
+                color: #5b5b66;
+            }
+            QLineEdit:disabled {
+                color: #5b5b66;
+                background-color: #0c0c0e;
+                border-color: #1f1f22;
+            }
+            QComboBox:disabled {
+                color: #5b5b66;
+                border-color: #1f1f22;
+                background-color: #0c0c0e;
+            }
+            QPushButton:disabled {
+                color: #5b5b66;
+                background-color: #101012;
+                border-color: #1f1f22;
             }
         """
         sheet = sheet.replace("__CHECK_IMG__", _indicator_image_path("check"))
@@ -864,6 +882,49 @@ class SettingsDialog(QDialog):
         else:
             text = "Mode: none — pick a preview model, an output model, or both."
         self.mode_summary.setText(text)
+
+    def _update_rewrite_model_enabled(self, _value=None):
+        """Gray out the Rewrite model row when no post-pass needs it.
+
+        Needed only when Rewrite pass is on, Tone changer is not Off, or
+        Translator is on. Guards missing widgets because this is connected
+        before the Language tab (Translator) is built and may fire while
+        _load_values is still applying earlier values.
+        """
+        if not hasattr(self, "rewrite_model_combo"):
+            return
+        rewrite_check = getattr(self, "rewrite_check", None)
+        rewrite_on = bool(rewrite_check is not None and rewrite_check.isChecked())
+        tone_combo = getattr(self, "tone_combo", None)
+        tone_data = None
+        if tone_combo is not None:
+            try:
+                tone_data = tone_combo.currentData()
+            except Exception:
+                tone_data = None
+        tone_on = tone_data not in (None, "off")
+        translator_check = getattr(self, "translator_check", None)
+        translator_on = bool(
+            translator_check is not None and translator_check.isChecked()
+        )
+        needed = rewrite_on or tone_on or translator_on
+        self.rewrite_model_combo.setEnabled(needed)
+        if hasattr(self, "fetch_models_btn"):
+            self.fetch_models_btn.setEnabled(needed)
+        if hasattr(self, "rewrite_model_label"):
+            self.rewrite_model_label.setEnabled(needed)
+
+    def _update_vad_silence_enabled(self, _value=None):
+        """Gray out the VAD silence combo when Auto-stop on silence is off."""
+        if not hasattr(self, "vad_silence_combo"):
+            return
+        vad_check = getattr(self, "vad_check", None)
+        self.vad_silence_combo.setEnabled(
+            bool(vad_check is not None and vad_check.isChecked())
+        )
+
+    def _update_vad_enabled(self, _value=None):
+        self._update_vad_silence_enabled(_value)
 
     def _on_preset_changed(self, index=None):
         if getattr(self, "_applying_preset", False):
@@ -1527,7 +1588,8 @@ class SettingsDialog(QDialog):
 
         rewrite_model_row = QHBoxLayout()
         rewrite_model_row.setSpacing(8)
-        rewrite_model_row.addWidget(self._row_label("Rewrite model:", tab))
+        self.rewrite_model_label = self._row_label("Rewrite model:", tab)
+        rewrite_model_row.addWidget(self.rewrite_model_label)
         self.rewrite_model_combo = self._compact_combo(_NoWheelComboBox(tab))
         self.rewrite_model_combo.setEditable(True)
         self.rewrite_model_combo.addItems([
@@ -1570,6 +1632,8 @@ class SettingsDialog(QDialog):
         self.preset_combo.activated.connect(self._on_preset_changed)
         self.preview_model_combo.currentTextChanged.connect(self._on_preview_output_changed)
         self.output_model_combo.currentTextChanged.connect(self._on_preview_output_changed)
+        self.rewrite_check.toggled.connect(self._update_rewrite_model_enabled)
+        self.tone_combo.currentIndexChanged.connect(self._update_rewrite_model_enabled)
         layout.addWidget(card)
 
         hint = QLabel("Get a free key from Google AI Studio, paste it above, then Test Connection.", tab)
@@ -1658,6 +1722,7 @@ class SettingsDialog(QDialog):
             "the selected language. Only works for specific single languages: "
             "Bangla Only or English Only. Mixed modes skip translation."
         )
+        self.translator_check.toggled.connect(self._update_rewrite_model_enabled)
         tform.addWidget(self.translator_check)
         tform.addWidget(self._help_button("translator", tab))
         tform.addStretch(1)
@@ -1769,6 +1834,7 @@ class SettingsDialog(QDialog):
         self.vad_silence_combo.addItem("2.5 s", 2500)
         self.vad_silence_combo.addItem("3.5 s", 3500)
         self.vad_silence_combo.setToolTip("How long silence ends the dictation.")
+        self.vad_check.toggled.connect(self._update_vad_silence_enabled)
         vad_row.addWidget(self.vad_silence_combo)
         vad_row.addWidget(self._help_button("vad", tab))
         vad_row.addStretch(1)
@@ -2341,6 +2407,12 @@ class SettingsDialog(QDialog):
 
         if hasattr(self, "mode_summary"):
             self._update_mode_summary()
+
+        # Final dependent-control states, after rewrite/tone/translator/VAD
+        # values above have all been loaded (signal-driven intermediate
+        # updates during this method may have seen stale states).
+        self._update_rewrite_model_enabled()
+        self._update_vad_silence_enabled()
 
     def _save_values(self):
         preview = self._combo_value(self.preview_model_combo)
