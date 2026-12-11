@@ -9,8 +9,8 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, pyqtSignal, QPointF, QUrl
-from PyQt6.QtGui import QDesktopServices, QIcon, QPixmap, QPainter, QColor, QBrush, QPen, QPalette
+from PyQt6.QtCore import Qt, QEvent, QPoint, QRect, pyqtSignal, QPointF, QUrl
+from PyQt6.QtGui import QDesktopServices, QIcon, QPixmap, QPainter, QColor, QBrush, QPen, QPalette, QCursor
 from PyQt6.QtWidgets import (
     QDialog,
     QWidget,
@@ -116,6 +116,18 @@ def _indicator_image_path(kind: str) -> str:
     p.end()
     pixmap.save(str(path), "PNG")
     return path.as_posix()
+
+
+class _NoWheelComboBox(QComboBox):
+    """Combo box that ignores wheel events while its popup is closed, so the
+    wheel scrolls the surrounding page instead of changing the selection.
+    With the popup open, wheel behaviour is the default (scrolls the list)."""
+
+    def wheelEvent(self, event):
+        if not self.view().isVisible():
+            event.ignore()
+            return
+        super().wheelEvent(event)
 
 
 class SettingsDialog(QDialog):
@@ -371,7 +383,27 @@ class SettingsDialog(QDialog):
         self.setWindowTitle("Self-Whisper Settings")
         self.resize(700, 600)
         self.setMinimumSize(640, 480)
-        self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
+        self.setWindowIcon(QIcon(create_mic_pixmap(32)))
+        self.setWindowFlags(
+            (self.windowFlags() | Qt.WindowType.FramelessWindowHint)
+            & ~Qt.WindowType.WindowContextHelpButtonHint
+        )
+
+        # Frameless titlebar state (header drag + edge resize).
+        self._dragging = False
+        self._drag_offset = QPoint()
+        self._drag_start_global = QPoint()
+        self._drag_start_top_left = QPoint()
+        self._drag_start_pos = QPoint()
+        self._resizing = False
+        self._resize_edge = ""
+        self._resize_start_global = QPoint()
+        self._resize_start_pos = QPoint()
+        self._resize_start_geometry = QRect()
+        self._resize_start_rect = QRect()
+        self.header_widget = None
+        self.window_min_btn = None
+        self.window_close_btn = None
 
         self._test_audio_engine = None
         self._capture = None
@@ -381,6 +413,19 @@ class SettingsDialog(QDialog):
         self._applying_preset = False
         self._init_styling()
         self._init_ui()
+        # Frameless interactions: the dialog filter sees presses that
+        # propagate up from inert children; header children also get the
+        # filter directly so their (inert) press/move events reach the
+        # drag logic before the label swallows them. Mouse tracking is
+        # enabled everywhere so hover can drive the resize cursors.
+        self.setMouseTracking(True)
+        self.installEventFilter(self)
+        for _child in self.findChildren(QWidget):
+            _child.setMouseTracking(True)
+        if self.header_widget is not None:
+            self.header_widget.installEventFilter(self)
+            for _child in self.header_widget.findChildren(QWidget):
+                _child.installEventFilter(self)
         self._load_values()
         self._load_logs()
 
@@ -394,6 +439,7 @@ class SettingsDialog(QDialog):
                 background-color: #09090b;
                 color: #fafafa;
                 font-family: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', Arial, sans-serif;
+                border: 1px solid #27272a;
             }
             QTabWidget::pane {
                 background-color: transparent;
@@ -575,6 +621,25 @@ class SettingsDialog(QDialog):
                 background-color: #27272a;
                 border-color: #52525b;
                 color: #fafafa;
+            }
+            QPushButton#WindowMinBtn, QPushButton#WindowCloseBtn {
+                background-color: #141417;
+                border: 1px solid transparent;
+                border-radius: 0px;
+                color: #a1a1aa;
+                padding: 0px;
+                font-size: 12px;
+                font-weight: 500;
+            }
+            QPushButton#WindowMinBtn:hover {
+                background-color: #27272a;
+                border: 1px solid transparent;
+                color: #ffffff;
+            }
+            QPushButton#WindowCloseBtn:hover {
+                background-color: #dc2626;
+                border: 1px solid transparent;
+                color: #ffffff;
             }
             QProgressBar {
                 background-color: #09090b;
@@ -778,6 +843,358 @@ class SettingsDialog(QDialog):
     def _open_selfstudy_site(self):
         QDesktopServices.openUrl(QUrl("https://www.selfstudy.xyz"))
 
+    # ------------------------------------------------- frameless titlebar --
+    # Drag (header strip) and edge-resize logic, factored into helpers that
+    # take plain global points so they work on a hidden, never-shown dialog
+    # (after grab() layout polish) with no event objects involved.
+    @staticmethod
+    def _coerce_point(pos) -> QPoint:
+        if pos is None:
+            return QPoint()
+        if isinstance(pos, QPoint):
+            return QPoint(pos)
+        if isinstance(pos, QPointF):
+            return pos.toPoint()
+        if hasattr(pos, "toPoint"):
+            try:
+                return pos.toPoint()
+            except Exception:
+                pass
+        if hasattr(pos, "x") and hasattr(pos, "y"):
+            try:
+                return QPoint(int(pos.x()), int(pos.y()))
+            except Exception:
+                pass
+        try:
+            return QPoint(int(pos[0]), int(pos[1]))
+        except Exception:
+            return QPoint()
+
+    def _event_global_pos(self, event) -> QPoint:
+        try:
+            gp = event.globalPosition()
+            if hasattr(gp, "toPoint"):
+                return gp.toPoint()
+            return QPoint(int(gp.x()), int(gp.y()))
+        except Exception:
+            pass
+        try:
+            return self._coerce_point(event.globalPos())
+        except Exception:
+            pass
+        try:
+            return self.mapToGlobal(event.position().toPoint())
+        except Exception:
+            pass
+        try:
+            return self.mapToGlobal(event.pos())
+        except Exception:
+            return QPoint()
+
+    @staticmethod
+    def _global_rect(widget) -> QRect:
+        # rect() is in the widget's own coords; mapToGlobal() expects that.
+        # (geometry() is in parent coords and would double-count the offset.)
+        rect = widget.rect()
+        top_left = widget.mapToGlobal(rect.topLeft())
+        bottom_right = widget.mapToGlobal(rect.bottomRight())
+        return QRect(top_left, bottom_right)
+
+    def _header_contains_global(self, global_pos) -> bool:
+        header = getattr(self, "header_widget", None)
+        if header is None:
+            return False
+        try:
+            return self._global_rect(header).contains(self._coerce_point(global_pos))
+        except Exception:
+            return False
+
+    def _header_button_widgets(self):
+        buttons = []
+        for attr in ("site_btn", "window_min_btn", "window_close_btn"):
+            btn = getattr(self, attr, None)
+            if btn is not None:
+                buttons.append(btn)
+        return buttons
+
+    def _is_header_button_widget(self, watched) -> bool:
+        return watched in self._header_button_widgets()
+
+    def _is_over_header_button(self, global_pos) -> bool:
+        pos = self._coerce_point(global_pos)
+        for btn in self._header_button_widgets():
+            try:
+                if self._global_rect(btn).contains(pos):
+                    return True
+            except Exception:
+                continue
+        return False
+
+    # Alias: same check, alternate natural name.
+    def _is_on_header_button(self, global_pos) -> bool:
+        return self._is_over_header_button(global_pos)
+
+    def _resize_edge_at(self, global_pos) -> str:
+        if self.isMaximized():
+            return ""
+        pos = self._coerce_point(global_pos)
+        rect = self.frameGeometry()
+        if rect.isNull() or rect.width() <= 0 or rect.height() <= 0:
+            return ""
+        margin = 6
+        if not rect.adjusted(-margin, -margin, margin, margin).contains(pos):
+            return ""
+        near_left = abs(pos.x() - rect.left()) <= margin
+        near_right = abs(pos.x() - rect.right()) <= margin
+        near_top = abs(pos.y() - rect.top()) <= margin
+        near_bottom = abs(pos.y() - rect.bottom()) <= margin
+        if near_top and near_left:
+            return "top-left"
+        if near_top and near_right:
+            return "top-right"
+        if near_bottom and near_left:
+            return "bottom-left"
+        if near_bottom and near_right:
+            return "bottom-right"
+        if near_left:
+            return "left"
+        if near_right:
+            return "right"
+        if near_top:
+            return "top"
+        if near_bottom:
+            return "bottom"
+        return ""
+
+    @staticmethod
+    def _cursor_for_edge(edge: str):
+        return {
+            "": None,
+            "left": Qt.CursorShape.SizeHorCursor,
+            "right": Qt.CursorShape.SizeHorCursor,
+            "top": Qt.CursorShape.SizeVerCursor,
+            "bottom": Qt.CursorShape.SizeVerCursor,
+            "top-left": Qt.CursorShape.SizeFDiagCursor,
+            "bottom-right": Qt.CursorShape.SizeFDiagCursor,
+            "top-right": Qt.CursorShape.SizeBDiagCursor,
+            "bottom-left": Qt.CursorShape.SizeBDiagCursor,
+        }.get(edge)
+
+    def _update_hover_cursor(self, global_pos):
+        edge = self._resize_edge_at(global_pos)
+        cursor_shape = self._cursor_for_edge(edge)
+        try:
+            if cursor_shape is None:
+                self.unsetCursor()
+            else:
+                self.setCursor(QCursor(cursor_shape))
+        except Exception:
+            pass
+        return edge
+
+    def _begin_drag(self, global_pos) -> bool:
+        pos = self._coerce_point(global_pos)
+        if self.isMaximized():
+            self._dragging = False
+            return False
+        if self._is_over_header_button(pos):
+            self._dragging = False
+            return False
+        # Edge/corner presses resize instead of dragging.
+        if self._resize_edge_at(pos):
+            self._dragging = False
+            return False
+        if not self._header_contains_global(pos):
+            self._dragging = False
+            return False
+        self._dragging = True
+        self._drag_offset = pos - self.frameGeometry().topLeft()
+        self._drag_start_global = QPoint(pos)
+        self._drag_start_pos = QPoint(pos)
+        self._drag_start_top_left = QPoint(self.frameGeometry().topLeft())
+        return True
+
+    def _drag_to(self, global_pos) -> bool:
+        if not getattr(self, "_dragging", False):
+            return False
+        pos = self._coerce_point(global_pos)
+        self.move(pos - self._drag_offset)
+        return True
+
+    def _end_drag(self):
+        self._dragging = False
+        self._drag_offset = QPoint()
+
+    def _begin_resize(self, global_pos) -> bool:
+        pos = self._coerce_point(global_pos)
+        if self._is_over_header_button(pos):
+            self._resizing = False
+            self._resize_edge = ""
+            return False
+        edge = self._resize_edge_at(pos)
+        if not edge:
+            self._resizing = False
+            self._resize_edge = ""
+            return False
+        self._resizing = True
+        self._resize_edge = edge
+        self._resize_start_global = QPoint(pos)
+        self._resize_start_pos = QPoint(pos)
+        self._resize_start_geometry = QRect(self.frameGeometry())
+        self._resize_start_rect = QRect(self.frameGeometry())
+        return True
+
+    def _resize_to(self, global_pos) -> bool:
+        if not getattr(self, "_resizing", False) or not getattr(self, "_resize_edge", ""):
+            return False
+        pos = self._coerce_point(global_pos)
+        start_rect = QRect(self._resize_start_geometry)
+        if start_rect.isNull() or start_rect.width() <= 0:
+            start_rect = QRect(self.frameGeometry())
+        dx = pos.x() - self._resize_start_global.x()
+        dy = pos.y() - self._resize_start_global.y()
+        left = start_rect.left()
+        top = start_rect.top()
+        right = start_rect.right()
+        bottom = start_rect.bottom()
+        edge = self._resize_edge
+        on_left = "left" in edge
+        on_right = "right" in edge
+        on_top = "top" in edge
+        on_bottom = "bottom" in edge
+        if on_left:
+            left = start_rect.left() + dx
+        if on_right:
+            right = start_rect.right() + dx
+        if on_top:
+            top = start_rect.top() + dy
+        if on_bottom:
+            bottom = start_rect.bottom() + dy
+        min_size = self.minimumSize()
+        min_w = min_size.width()
+        min_h = min_size.height()
+        width = right - left + 1
+        if min_w > 0 and width < min_w:
+            width = min_w
+            if on_left and not on_right:
+                left = right - width + 1
+            else:
+                right = left + width - 1
+        height = bottom - top + 1
+        if min_h > 0 and height < min_h:
+            height = min_h
+            if on_top and not on_bottom:
+                top = bottom - height + 1
+            else:
+                bottom = top + height - 1
+        self.setGeometry(QRect(left, top, right - left + 1, bottom - top + 1))
+        return True
+
+    def _end_resize(self):
+        self._resizing = False
+        self._resize_edge = ""
+
+    def eventFilter(self, watched, event):
+        try:
+            etype = event.type()
+        except Exception:
+            return False
+        if etype in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove, QEvent.Type.MouseButtonRelease):
+            try:
+                global_pos = self._event_global_pos(event)
+            except Exception:
+                return False
+            if etype == QEvent.Type.MouseButtonPress:
+                try:
+                    if event.button() != Qt.MouseButton.LeftButton:
+                        return False
+                except Exception:
+                    return False
+                if self._is_header_button_widget(watched) or self._is_over_header_button(global_pos):
+                    return False
+                # Edge/corner wins over header drag.
+                if self._resize_edge_at(global_pos):
+                    if self._begin_resize(global_pos):
+                        return True
+                    return False
+                if self._header_contains_global(global_pos):
+                    if self._begin_drag(global_pos):
+                        return True
+                return False
+            if etype == QEvent.Type.MouseMove:
+                if getattr(self, "_resizing", False):
+                    self._resize_to(global_pos)
+                    return True
+                if getattr(self, "_dragging", False):
+                    self._drag_to(global_pos)
+                    return True
+                try:
+                    buttons = event.buttons()
+                except Exception:
+                    buttons = Qt.MouseButton.NoButton
+                if not (buttons & Qt.MouseButton.LeftButton):
+                    if self._is_header_button_widget(watched) or self._is_over_header_button(global_pos):
+                        return False
+                    self._update_hover_cursor(global_pos)
+                return False
+            # MouseButtonRelease
+            if getattr(self, "_resizing", False) or getattr(self, "_dragging", False):
+                self._end_resize()
+                self._end_drag()
+                return True
+            return False
+        return False
+
+    def mousePressEvent(self, event):
+        try:
+            if event.button() == Qt.MouseButton.LeftButton:
+                global_pos = self._event_global_pos(event)
+                if not self._is_over_header_button(global_pos):
+                    if self._resize_edge_at(global_pos):
+                        if self._begin_resize(global_pos):
+                            event.accept()
+                            return
+                    elif self._header_contains_global(global_pos):
+                        if self._begin_drag(global_pos):
+                            event.accept()
+                            return
+        except Exception:
+            pass
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        try:
+            global_pos = self._event_global_pos(event)
+            if getattr(self, "_resizing", False):
+                self._resize_to(global_pos)
+                event.accept()
+                return
+            if getattr(self, "_dragging", False):
+                self._drag_to(global_pos)
+                event.accept()
+                return
+            try:
+                buttons = event.buttons()
+            except Exception:
+                buttons = Qt.MouseButton.NoButton
+            if not (buttons & Qt.MouseButton.LeftButton):
+                if not self._is_over_header_button(global_pos):
+                    self._update_hover_cursor(global_pos)
+        except Exception:
+            pass
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if getattr(self, "_resizing", False) or getattr(self, "_dragging", False):
+            self._end_resize()
+            self._end_drag()
+            try:
+                event.accept()
+                return
+            except Exception:
+                pass
+        super().mouseReleaseEvent(event)
+
     # ------------------------------------------------------------------ UI --
     def _init_ui(self):
         main_layout = QVBoxLayout(self)
@@ -787,6 +1204,7 @@ class SettingsDialog(QDialog):
         # Header (objectName-scoped so the strip style cannot cascade its
         # border/background onto child labels and buttons)
         header_widget = QWidget(self)
+        self.header_widget = header_widget
         header_widget.setObjectName("SettingsHeader")
         header_widget.setStyleSheet(
             "QWidget#SettingsHeader {"
@@ -817,6 +1235,25 @@ class SettingsDialog(QDialog):
         self.site_btn.setToolTip("Visit Self Study (https://www.selfstudy.xyz)")
         self.site_btn.clicked.connect(self._open_selfstudy_site)
         header_layout.addWidget(self.site_btn)
+
+        self.window_min_btn = QPushButton("\u2013", header_widget)
+        self.window_min_btn.setObjectName("WindowMinBtn")
+        self.window_min_btn.setFixedSize(34, 26)
+        self.window_min_btn.setToolTip("Minimize")
+        self.window_min_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.window_min_btn.clicked.connect(self.showMinimized)
+        header_layout.addWidget(self.window_min_btn)
+        self.minimize_btn = self.window_min_btn
+        self.min_btn = self.window_min_btn
+
+        self.window_close_btn = QPushButton("\u00d7", header_widget)
+        self.window_close_btn.setObjectName("WindowCloseBtn")
+        self.window_close_btn.setFixedSize(34, 26)
+        self.window_close_btn.setToolTip("Close")
+        self.window_close_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.window_close_btn.clicked.connect(self.close)
+        header_layout.addWidget(self.window_close_btn)
+        self.close_btn = self.window_close_btn
         main_layout.addWidget(header_widget)
 
         # Tabs (pages scroll internally; header + footer stay fixed)
@@ -926,7 +1363,7 @@ class SettingsDialog(QDialog):
         preset_row = QHBoxLayout()
         preset_row.setSpacing(8)
         preset_row.addWidget(self._row_label("Setup preset:", tab))
-        self.preset_combo = self._compact_combo(QComboBox(tab))
+        self.preset_combo = self._compact_combo(_NoWheelComboBox(tab))
         self.preset_combo.setObjectName("preset_combo")
         for _preset_id, _label, _preview, _output in MODEL_PRESETS:
             self.preset_combo.addItem(_label, _preset_id)
@@ -947,7 +1384,7 @@ class SettingsDialog(QDialog):
         preview_row = QHBoxLayout()
         preview_row.setSpacing(8)
         preview_row.addWidget(self._row_label("Preview model:", tab))
-        self.preview_model_combo = self._compact_combo(QComboBox(tab))
+        self.preview_model_combo = self._compact_combo(_NoWheelComboBox(tab))
         self.preview_model_combo.setObjectName("preview_model_combo")
         self.preview_model_combo.setEditable(True)
         self.preview_model_combo.addItem("(none)", "")
@@ -971,7 +1408,7 @@ class SettingsDialog(QDialog):
         output_row = QHBoxLayout()
         output_row.setSpacing(8)
         output_row.addWidget(self._row_label("Output model:", tab))
-        self.output_model_combo = self._compact_combo(QComboBox(tab))
+        self.output_model_combo = self._compact_combo(_NoWheelComboBox(tab))
         self.output_model_combo.setObjectName("output_model_combo")
         self.output_model_combo.setEditable(True)
         self.output_model_combo.addItem("(none)", "")
@@ -1002,7 +1439,7 @@ class SettingsDialog(QDialog):
         native_row = QHBoxLayout()
         native_row.setSpacing(8)
         native_row.addWidget(self._row_label("Native correction:", tab))
-        self.correct_combo = self._compact_combo(QComboBox(tab))
+        self.correct_combo = self._compact_combo(_NoWheelComboBox(tab))
         self.correct_combo.addItem("High: fix grammar, stutters, punctuate", "high")
         self.correct_combo.addItem("Normal: punctuation only", "normal")
         self.correct_combo.addItem("Verbatim: exact words", "verbatim")
@@ -1027,7 +1464,7 @@ class SettingsDialog(QDialog):
         rewrite_model_row = QHBoxLayout()
         rewrite_model_row.setSpacing(8)
         rewrite_model_row.addWidget(self._row_label("Rewrite model:", tab))
-        self.rewrite_model_combo = self._compact_combo(QComboBox(tab))
+        self.rewrite_model_combo = self._compact_combo(_NoWheelComboBox(tab))
         self.rewrite_model_combo.setEditable(True)
         self.rewrite_model_combo.addItems([
             "gemini-3.5-flash-lite",
@@ -1050,7 +1487,7 @@ class SettingsDialog(QDialog):
         tone_row = QHBoxLayout()
         tone_row.setSpacing(8)
         tone_row.addWidget(self._row_label("Tone changer:", tab))
-        self.tone_combo = self._compact_combo(QComboBox(tab))
+        self.tone_combo = self._compact_combo(_NoWheelComboBox(tab))
         self.tone_combo.setObjectName("tone_combo")
         self.tone_combo.addItem("Off", "off")
         self.tone_combo.addItem("Professional", "professional")
@@ -1216,7 +1653,7 @@ class SettingsDialog(QDialog):
         dev_row = QHBoxLayout()
         dev_row.setSpacing(8)
         dev_row.addWidget(self._row_label("Device:", tab))
-        self.device_combo = self._compact_combo(QComboBox(tab))
+        self.device_combo = self._compact_combo(_NoWheelComboBox(tab))
         self.device_combo.addItem("Default System Microphone", -1)
         for idx, name in list_input_devices():
             self.device_combo.addItem(f"[{idx}] {name}", idx)
@@ -1260,7 +1697,7 @@ class SettingsDialog(QDialog):
             "(only for toggle mode; push-to-talk stops on key release).")
         vad_row.addWidget(self.vad_check)
         vad_row.addWidget(QLabel("Silence:", tab))
-        self.vad_silence_combo = self._compact_combo(QComboBox(tab), min_contents=6)
+        self.vad_silence_combo = self._compact_combo(_NoWheelComboBox(tab), min_contents=6)
         self.vad_silence_combo.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.vad_silence_combo.addItem("1.0 s", 1000)
         self.vad_silence_combo.addItem("1.5 s", 1500)

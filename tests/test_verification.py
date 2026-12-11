@@ -1535,6 +1535,105 @@ class TestSelfWhisper(unittest.TestCase):
         finally:
             dlg.close()
 
+    def test_49_settings_custom_titlebar_drag_resize(self):
+        """Frameless dialog: header drags, edges resize, buttons never start either."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PyQt6.QtCore import QPoint, Qt
+            from PyQt6.QtWidgets import QApplication, QPushButton
+            from self_whisper.ui.settings_dialog import SettingsDialog
+
+            app = QApplication.instance() or QApplication([])
+            self.assertIsNotNone(app)
+            dlg = SettingsDialog()
+        except Exception as e:
+            self.skipTest(f"Cannot build dialog headless: {e}")
+            return
+        try:
+            dlg.resize(700, 600)
+            dlg.grab()  # polish layouts even when hidden
+            app.processEvents()
+
+            # Frameless (custom titlebar), with styled min/close controls.
+            self.assertTrue(dlg.windowFlags() & Qt.WindowType.FramelessWindowHint)
+            close_btn = dlg.findChild(QPushButton, "WindowCloseBtn")
+            min_btn = dlg.findChild(QPushButton, "WindowMinBtn")
+            self.assertIsNotNone(close_btn)
+            self.assertIsNotNone(min_btn)
+
+            # Dragging from the header strip moves the window by the delta.
+            header_center = dlg.header_widget.mapToGlobal(dlg.header_widget.rect().center())
+            before = dlg.frameGeometry().topLeft()
+            self.assertTrue(dlg._begin_drag(header_center))
+            dlg._drag_to(header_center + QPoint(40, 30))
+            dlg._end_drag()
+            after = dlg.frameGeometry().topLeft()
+            self.assertEqual((after.x() - before.x(), after.y() - before.y()), (40, 30))
+
+            # Pressing a header button starts neither drag nor resize.
+            close_center = close_btn.mapToGlobal(close_btn.rect().center())
+            self.assertFalse(dlg._begin_drag(close_center))
+            self.assertFalse(dlg._begin_resize(close_center))
+
+            # Right edge is a resize edge and grows the width by the drag.
+            frame = dlg.frameGeometry()
+            right_edge = QPoint(frame.right() - 2, frame.center().y())
+            self.assertIn("right", dlg._resize_edge_at(right_edge))
+            width_before = frame.width()
+            self.assertTrue(dlg._begin_resize(right_edge))
+            dlg._resize_to(right_edge + QPoint(50, 0))
+            dlg._end_resize()
+            self.assertEqual(dlg.frameGeometry().width(), width_before + 50)
+        finally:
+            dlg.close()
+
+    def test_50_combo_wheel_ignored_when_popup_closed(self):
+        """Wheel over a closed combo must not change its value (page scrolls)."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PyQt6.QtCore import QPoint, QPointF, Qt
+            from PyQt6.QtGui import QWheelEvent
+            from PyQt6.QtWidgets import QApplication
+            from self_whisper.ui.settings_dialog import SettingsDialog, _NoWheelComboBox
+
+            app = QApplication.instance() or QApplication([])
+            self.assertIsNotNone(app)
+            dlg = SettingsDialog()
+        except Exception as e:
+            self.skipTest(f"Cannot build dialog headless: {e}")
+            return
+        try:
+            dlg.resize(700, 600)
+            dlg.grab()  # polish layouts even when hidden
+            app.processEvents()
+
+            # Every settings combo is wheel-guarded.
+            for combo in (
+                dlg.preset_combo, dlg.preview_model_combo, dlg.output_model_combo,
+                dlg.correct_combo, dlg.rewrite_model_combo, dlg.tone_combo,
+                dlg.device_combo, dlg.vad_silence_combo,
+            ):
+                self.assertIsInstance(combo, _NoWheelComboBox)
+
+            combo = dlg.preview_model_combo
+            combo.setCurrentIndex(1)
+            app.processEvents()
+            index_before = combo.currentIndex()
+            self.assertGreaterEqual(index_before, 1)
+            global_pos = combo.mapToGlobal(combo.rect().center())
+            for dy in (-120, 120):
+                event = QWheelEvent(
+                    QPointF(0, 0), QPointF(global_pos),
+                    QPoint(0, 0), QPoint(0, dy),
+                    Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                    Qt.ScrollPhase.NoScrollPhase, False,
+                )
+                app.sendEvent(combo, event)
+                self.assertEqual(combo.currentIndex(), index_before)
+                self.assertFalse(event.isAccepted())
+        finally:
+            dlg.close()
+
 
 if __name__ == "__main__":
     unittest.main()
