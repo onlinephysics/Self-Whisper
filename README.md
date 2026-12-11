@@ -62,7 +62,7 @@ Only one copy runs at a time: launching it again just brings the running app for
 
 ### Option A — Installer (recommended, no Python needed)
 1. Double-click `build_installer.bat` (builds the app if needed, then the setup).
-2. Run `installer-out\Self-Whisper-Setup-2.2.0.exe` — the wizard lets you choose
+2. Run `installer-out\Self-Whisper-Setup-2.2.1.exe` — the wizard lets you choose
    the install folder, adds Start Menu shortcuts, and provides an uninstaller.
    No admin rights required.
 
