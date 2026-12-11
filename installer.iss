@@ -5,7 +5,7 @@
 
 #define MyAppName "Self-Whisper"
 ; Keep in sync with src/self_whisper/core/version.py and pyproject.toml.
-#define MyAppVersion "2.1.0"
+#define MyAppVersion "2.2.0"
 #define MyAppPublisher "Self Study"
 #define MyAppURL "https://www.selfstudy.xyz"
 #define MyAppExeName "Self-Whisper-" + MyAppVersion + ".exe"

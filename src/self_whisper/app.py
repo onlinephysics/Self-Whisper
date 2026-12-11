@@ -28,6 +28,8 @@ from self_whisper.transcription.gemini_live import (
     GeminiLiveSession,
     GeminiRewrite,
     GeminiTranscribeFallback,
+    choose_mix_final,
+    resolve_transcription_plan,
     resolve_translate_target,
 )
 from self_whisper.input.injector import injector
@@ -95,6 +97,18 @@ class SelfWhisperApp:
         self._last_audio_level = 0.0
         # Which post-dictation pass is in flight ("rewriting"/"translating").
         self._post_pass_kind = "rewriting"
+        # Engine plan snapshotted at recording start (live/batch/mix + the
+        # models each role uses), so changing Settings mid-recording cannot
+        # change how the in-flight recording finishes.
+        (self._active_engine, self._active_live_model, self._active_batch_model) = (
+            resolve_transcription_plan(
+                config.get("transcription_engine", "live"),
+                config.get("model", ""),
+                config.get("fallback_model", ""),
+            )
+        )
+        # Mix only: live turn text held back until the batch transcript wins.
+        self._mix_live_text = ""
 
         # Continuous background focus tracker: always remembers target application
         self.focus_poll_timer = QTimer()
@@ -244,10 +258,27 @@ class SelfWhisperApp:
         self._tray_msg_opens_settings = False
 
     def _on_preview_updated(self, text: str):
-        """Updates HUD and types live in the active application's textbox as you speak."""
-        self.hud.set_preview_text(text)
+        """Updates HUD and types live in the active application's textbox as you speak.
+
+        In Mix mode the preview is provisional until the batch transcript
+        lands, so the HUD bubble shows it dimmed (the typed text in the
+        target app cannot be styled — it is replaced by the batch diff at
+        finalize, exactly like a live correction).
+        """
+        provisional = self._active_engine == "mix" and not self._turn_finalized
+        self.hud.set_preview_text(text, provisional=provisional)
         if self.is_recording:
             injector.stream_update(text, target_hwnd=self.target_hwnd)
+
+    def _on_live_turn_complete(self, text: str):
+        """Live turn finished. In Mix mode that text is only a preview: hold
+        it as the fallback candidate and let the batch transcript decide the
+        final text on stop, instead of injecting the preview immediately."""
+        if self._active_engine == "mix":
+            if text:
+                self._mix_live_text = text
+            return
+        self.signals.inject_requested.emit(text)
 
     def _on_audio_level(self, level: float):
         # Runs on the audio thread: only store + re-emit (both thread-safe).
@@ -389,6 +420,15 @@ class SelfWhisperApp:
         self.accumulated_pcm = bytearray()
         self._stop_stream_flag = False
         self._last_audio_level = 0.0
+        # Snapshot the engine plan for this recording (see __init__).
+        (self._active_engine, self._active_live_model, self._active_batch_model) = (
+            resolve_transcription_plan(
+                config.get("transcription_engine", "live"),
+                config.get("model", ""),
+                config.get("fallback_model", ""),
+            )
+        )
+        self._mix_live_text = ""
 
         # Arm voice-activity auto-stop if enabled in Settings (toggle mode only).
         self._vad = None
@@ -425,7 +465,15 @@ class SelfWhisperApp:
 
         # Visual feedback: update HUD and ensure it's visible on screen
         self.hud.show()
-        self.signals.status_changed.emit("listening", "Listening... Speak now")
+        if self._active_engine == "batch":
+            # Batch engine: no streaming, text lands when dictation stops.
+            self.signals.status_changed.emit(
+                "listening", "Listening... (batch: text appears when you stop)")
+        elif self._active_engine == "mix":
+            self.signals.status_changed.emit(
+                "listening", "Listening... (Mix: dimmed live preview, batch final on stop)")
+        else:
+            self.signals.status_changed.emit("listening", "Listening... Speak now")
         self.tray.set_recording_state(True)
 
         # Audio chime feedback: instant audible cue that recording has started
@@ -441,9 +489,14 @@ class SelfWhisperApp:
 
     def _ensure_live_session(self):
         """Maintains persistent WebSocket session with Gemini Live."""
+        if self._active_engine == "batch":
+            # Batch engine: nothing to connect; the accumulated PCM is
+            # transcribed in one REST call on stop.
+            self.active_session = None
+            return
+        model = self._active_live_model
         api_key = self._get_api_key()
-        model = config.get("model", "gemini-3.5-transcribe-live")
-        fallback_model = config.get("fallback_model", "gemini-2.0-flash")
+        fallback_model = config.get("fallback_model", "gemini-transcribe-1")
         corr_level = config.get("correction_level", "high")
         lang_mode = config.get("language_mode", "bn_primary")
         custom_vocab = config.get("custom_vocabulary", "")
@@ -457,7 +510,7 @@ class SelfWhisperApp:
                 language_mode=lang_mode,
                 custom_vocabulary=custom_vocab,
                 on_text_delta=lambda t: self.signals.preview_updated.emit(t),
-                on_turn_complete=lambda t: self.signals.inject_requested.emit(t),
+                on_turn_complete=self._on_live_turn_complete,
                 on_status_change=lambda s: print(f"[GeminiLive Status] {s}"),
             )
             self.active_session.start()
@@ -496,7 +549,12 @@ class SelfWhisperApp:
         self._stop_stream_flag = True
         self._vad_active = False
 
-        self.signals.status_changed.emit("transcribing", "Finalizing...")
+        finalizing = (
+            "Mix: finalizing with batch model..."
+            if self._active_engine == "mix"
+            else "Finalizing..."
+        )
+        self.signals.status_changed.emit("transcribing", finalizing)
         self.tray.set_recording_state(False)
 
         # Stop audio hardware
@@ -509,76 +567,147 @@ class SelfWhisperApp:
         # In worker thread, wait for WebSocket response or execute fallback
         threading.Thread(target=self._finalize_transcription, daemon=True).start()
 
-    def _finalize_transcription(self):
-        # Wait up to ~4 seconds for Gemini Live WebSocket to deliver transcript.
-        # The old 1.5s timeout fired too early on slow networks, forcing an
-        # unnecessary REST fallback (which has different language behavior).
-        # Poll for a stable, non-empty transcript instead of a fixed short wait.
+    def _run_rest_transcribe(self, model: str, timeout: int = 30) -> str:
+        """Transcribes the accumulated PCM via REST (batch model / WS fallback)."""
+        if not self.accumulated_pcm:
+            return ""
+        return GeminiTranscribeFallback.transcribe_audio_clip(
+            pcm_bytes=bytes(self.accumulated_pcm),
+            api_key=self._get_api_key(),
+            model=model,
+            correction_level=config.get("correction_level", "high"),
+            language_mode=config.get("language_mode", "bn_primary"),
+            custom_vocabulary=config.get("custom_vocabulary", ""),
+            timeout=timeout,
+        )
+
+    def _emit_rest_result(self, result_text: str):
+        if self._turn_finalized:
+            return
+        if result_text:
+            self.signals.inject_requested.emit(result_text)
+        else:
+            self.signals.inject_requested.emit("")
+            self.signals.status_changed.emit("idle", "No speech detected.")
+
+    def _collect_live_text(self) -> str:
+        """Waits up to ~4s for the live transcript to stabilize; returns it or "".
+
+        The old 1.5s timeout fired too early on slow networks, forcing an
+        unnecessary REST fallback (which has different language behavior), so
+        poll for a stable, non-empty transcript instead of a fixed short wait.
+        In Live mode the turnComplete callback path finalizes directly (this
+        then returns "" via _turn_finalized); this path covers servers that
+        never send turnComplete. In Mix mode nothing is injected here — the
+        text is only the preview candidate the batch transcript may replace.
+        """
         last_text = ""
         stable_count = 0
         for _ in range(80):  # 80 x 0.05s = 4.0s
-            if self._turn_finalized:
-                return
+            if self._turn_finalized and self._active_engine != "mix":
+                return ""
             current = ""
             if self.active_session:
                 try:
                     current = (self.active_session._current_transcript or "").strip()
                 except Exception:
                     current = ""
+            if not current:
+                current = (self._mix_live_text or "").strip()
             if current:
                 if current == last_text:
                     stable_count += 1
                 else:
                     stable_count = 0
                     last_text = current
-                # Emit once text looks stable (same across ~300ms) or after 1.2s
-                # of having *some* text, so we don't cut off long utterances.
-                # The turnComplete callback path sets _turn_finalized and returns
-                # early; this path covers servers that never send turnComplete.
+                # Ready once text looks stable (same across ~300ms), so we
+                # don't cut off long utterances.
                 if stable_count >= 6:
-                    text = current
-                    self.signals.inject_requested.emit(text)
-                    return
+                    return current
             time.sleep(0.05)
 
         # One last check: if we have any text at all, use it.
+        tail = ""
+        if self.active_session:
+            try:
+                tail = (self.active_session._current_transcript or "").strip()
+            except Exception:
+                tail = ""
+        if not tail:
+            tail = (self._mix_live_text or "").strip()
+        return tail
+
+    def _finalize_transcription(self):
+        engine = self._active_engine
+
+        if engine == "batch":
+            # Batch engine (gemini-transcribe-1): no WebSocket was used, so
+            # send the whole clip in one REST call right away.
+            if self._turn_finalized:
+                return
+            if not self.accumulated_pcm:
+                self.signals.inject_requested.emit("")
+                return
+            try:
+                self._emit_rest_result(self._run_rest_transcribe(self._active_batch_model))
+            except Exception as e:
+                print(f"[SelfWhisper] Batch transcribe error: {e}")
+                if config.get("sound_effects_enabled", True):
+                    play_error_sound()
+                self.signals.status_changed.emit("error", "Transcription failed!")
+                if not self._turn_finalized:
+                    self.signals.inject_requested.emit("")
+            return
+
+        if engine == "mix":
+            # Live preview was typed/shown while speaking (dimmed in the HUD
+            # bubble) but never finalized. The batch transcript of the whole
+            # recording is the final text; the live text is kept only if the
+            # batch call heard nothing or failed (same degrade-to-preview
+            # rule as the plugin's Mix mode).
+            live_text = self._collect_live_text()
+            if self._turn_finalized:
+                return
+            batch_text = ""
+            batch_error = None
+            if self.accumulated_pcm:
+                try:
+                    batch_text = self._run_rest_transcribe(self._active_batch_model)
+                except Exception as e:
+                    batch_error = e
+                    print(f"[SelfWhisper] Mix batch transcribe error: {e}")
+            if self._turn_finalized:
+                return
+            final_text = choose_mix_final(batch_text, live_text)
+            if final_text:
+                if batch_error is not None or not (batch_text or "").strip():
+                    print("[SelfWhisper] Mix batch returned no text; keeping live preview.")
+                self.signals.inject_requested.emit(final_text)
+                return
+            if batch_error is not None:
+                if config.get("sound_effects_enabled", True):
+                    play_error_sound()
+                self.signals.status_changed.emit("error", "Transcription failed!")
+            self.signals.inject_requested.emit("")
+            return
+
+        # Live engine: the streamed transcript is the final text.
+        live_text = self._collect_live_text()
         if self._turn_finalized:
             return
-        try:
-            tail = (self.active_session._current_transcript.strip()
-                    if self.active_session else "")
-        except Exception:
-            tail = ""
-        if tail:
-            self.signals.inject_requested.emit(tail)
+        if live_text:
+            self.signals.inject_requested.emit(live_text)
             return
 
         if not self.accumulated_pcm:
             self.signals.inject_requested.emit("")
             return
 
-        # If WebSocket didn't return text after 4s, run REST fallback with gemini-2.0-flash
+        # If WebSocket didn't return text after 4s, run the REST fallback
+        # (configured fallback model; gemini-transcribe-1 by default).
         print("[SelfWhisper] WebSocket timed out; using Gemini fallback engine...")
-        api_key = self._get_api_key()
-        corr_level = config.get("correction_level", "high")
-        lang_mode = config.get("language_mode", "bn_primary")
-        custom_vocab = config.get("custom_vocabulary", "")
-
         try:
-            result_text = GeminiTranscribeFallback.transcribe_audio_clip(
-                pcm_bytes=bytes(self.accumulated_pcm),
-                api_key=api_key,
-                model="gemini-2.0-flash",
-                correction_level=corr_level,
-                language_mode=lang_mode,
-                custom_vocabulary=custom_vocab,
-            )
-            if not self._turn_finalized:
-                if result_text:
-                    self.signals.inject_requested.emit(result_text)
-                else:
-                    self.signals.inject_requested.emit("")
-                    self.signals.status_changed.emit("idle", "No speech detected.")
+            self._emit_rest_result(self._run_rest_transcribe(self._active_batch_model))
         except Exception as e:
             print(f"[SelfWhisper] Transcribe error: {e}")
             if config.get("sound_effects_enabled", True):

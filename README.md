@@ -13,9 +13,11 @@ Only one copy runs at a time: launching it again just brings the running app for
 
 ## Key Features
 
-1. **Powered by Gemini Live**:
-   - Streams 16 kHz 16-bit linear PCM audio in real-time to Google AI Studio's Gemini Live API (`gemini-3.5-transcribe-live` / `gemini-2.0-flash`).
-   - Seamless low-latency live transcription and fallback resilience.
+1. **Powered by Gemini Transcribe 1** — three engines (Settings → Connection → Engine):
+   - **Gemini Transcribe Live** (`gemini-transcribe-live-1`, default engine): streams 16 kHz 16-bit linear PCM audio in real-time to Google AI Studio's Gemini Live API — text types into your app as you speak, and that text is final. The older `gemini-3.5-transcribe-live` and conversational `gemini-2.0-flash` models remain selectable as the live model.
+   - **Gemini Transcribe (Non-Live)** (`gemini-transcribe-1`): the non-streaming twin — records first, then transcribes the whole clip in one request when you stop (no live typing, but no stream to drop). It is also the automatic fallback when a live stream returns nothing.
+   - **Gemini Transcribe Mix**: live preview while you speak (shown **dimmed** in the preview bubble, since it is provisional), then on stop the whole clip is transcribed with `gemini-transcribe-1` and that text replaces the preview at full opacity. If the batch call hears nothing or fails, the live preview text is kept. Costs one stream + one request per dictation.
+   - Both models use native `languageCodes` + `customVocabulary` speech biasing and SMART/VERBATIM transcription modes; live dictation under SMART correction correctly replaces (not appends) each cumulative finalized transcript. Long batch clips (over ~15 MB of WAV) upload via the Files API instead of one giant inline request, and are deleted right after transcription.
 
 2. **Specialized for Bangla (বাংলা) & English**:
    - Primary focus on **Bangla (বাংলা লিপি)** phonetics and vocabulary.
@@ -58,7 +60,7 @@ Only one copy runs at a time: launching it again just brings the running app for
 
 ### Option A — Installer (recommended, no Python needed)
 1. Double-click `build_installer.bat` (builds the app if needed, then the setup).
-2. Run `installer-out\Self-Whisper-Setup-2.1.0.exe` — the wizard lets you choose
+2. Run `installer-out\Self-Whisper-Setup-2.2.0.exe` — the wizard lets you choose
    the install folder, adds Start Menu shortcuts, and provides an uninstaller.
    No admin rights required.
 
@@ -91,6 +93,7 @@ Dependencies are pinned in `uv.lock` so every checkout and CI run resolves the e
 3. Speak naturally in Bangla, English, or a mix.
 4. Press the toggle again, release `F8`, or just go silent (if auto-stop is on).
    - The text is finalized into your active window, and saved in Settings → Logs.
+   - With the batch engine selected in Settings → Connection, nothing types live: the clip is transcribed in one request when you stop, then finalized the same way. With Mix, the live preview types as you speak (dimmed in the bubble) and the batch transcript replaces it on stop.
 
 ---
 
@@ -100,7 +103,9 @@ General settings live in `~/.self_whisper/config.json`. The API key lives in Win
 
 | Setting | Default | Description |
 | :--- | :--- | :--- |
-| `model` | `gemini-3.5-transcribe-live` | Target Gemini model |
+| `model` | `gemini-transcribe-live-1` | Target Gemini model. `gemini-transcribe-1` = batch (record, then transcribe on stop); `*-live` models stream. Saved `gemini-3.5-transcribe-live` / `gemini-3.5-transcribe` settings auto-migrate to the new models |
+| `transcription_engine` | `live` | `live` (stream; live text is final), `batch` (Non-Live: transcribe the whole clip on stop), or `mix` (dimmed live preview, then the batch transcript replaces it on stop; preview kept if the batch call fails). Configs saved before this setting existed derive it from `model` (batch model → `batch`, else `live`) |
+| `fallback_model` | `gemini-transcribe-1` | REST model used when a live stream returns no text (live-only models reroute to `gemini-transcribe-1`) |
 | `language_mode` | `bn_primary` | `bn_primary`, `bn_only`, `en_only`, `auto` |
 | `correction_level` | `high` | `high`, `normal`, `verbatim` |
 | `rewrite_enabled` | `false` | Rewrite the whole finalized phrase to fix language/script issues |
@@ -115,8 +120,10 @@ General settings live in `~/.self_whisper/config.json`. The API key lives in Win
 
 ### API Limits (also shown in Settings → Connection)
 
-- **Gemini 3.5 Live Transcribe**: unlimited requests/day and per minute, just 20K tokens/min — enough for a single user.
+- **Gemini Transcribe Live 1** (live streaming): generous free-tier allowance — enough for a single user; sessions last up to 10 minutes.
+- **Gemini Transcribe 1** (batch/fallback): free on the AI Studio tier; one request per dictation when a live stream fails.
 - **Gemini 3.5 Flash Lite** (rewrite/translate): 500 requests/day, 15/min, 250K tokens/min — pretty solid for a single user.
+- Exact per-model RPM/TPM for your project lives in Google AI Studio's rate-limit view (Google no longer publishes a fixed per-model table).
 
 ---
 
@@ -134,7 +141,7 @@ Self-Whisper/
 │   ├── platform_win/      # single_instance guard, secure_store (Credential Manager)
 │   └── ui/                # floating_hud, settings_dialog, tray_icon
 ├── tests/
-│   └── test_verification.py # Automated test suite (11 tests)
+│   └── test_verification.py # Automated test suite (37 tests)
 ├── pyproject.toml         # Project metadata + pinned dependency floors
 ├── uv.lock                # Exact locked versions (deterministic CI/builds)
 ├── SelfWhisper.spec       # PyInstaller recipe (windowless EXE)

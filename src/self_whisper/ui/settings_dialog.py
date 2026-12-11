@@ -461,16 +461,59 @@ class SettingsDialog(QDialog):
         self.model_combo = QComboBox(tab)
         self.model_combo.setEditable(True)
         self.model_combo.addItems([
+            "gemini-transcribe-live-1",
+            "gemini-transcribe-1",
             "gemini-3.5-transcribe-live",
             "gemini-2.0-flash",
-            "gemini-2.0-flash-exp",
         ])
+        self.model_combo.setToolTip(
+            "gemini-transcribe-live-1: streams live while you speak (text appears as you talk).\n"
+            "gemini-transcribe-1: batch model — records first, transcribes when you stop "
+            "(no live typing; also used automatically if the live stream fails)."
+        )
         model_row.addWidget(self.model_combo, 1)
         self.test_btn = QPushButton("Test Connection", tab)
         self.test_btn.setObjectName("ActionBtn")
         self.test_btn.clicked.connect(self._test_api_key)
         model_row.addWidget(self.test_btn)
         cl.addLayout(model_row)
+
+        self.model_hint = QLabel(
+            "Live 1 streams as you speak · Transcribe 1 (batch) transcribes when you stop "
+            "and is also the automatic fallback if a live stream returns nothing.",
+            tab,
+        )
+        self.model_hint.setObjectName("model_hint")
+        self.model_hint.setProperty("class", "hint")
+        self.model_hint.setWordWrap(True)
+        cl.addWidget(self.model_hint)
+
+        engine_row = QHBoxLayout()
+        engine_row.setSpacing(8)
+        engine_row.addWidget(QLabel("Engine:", tab))
+        self.engine_combo = QComboBox(tab)
+        self.engine_combo.setObjectName("engine_combo")
+        self.engine_combo.addItem("Gemini Transcribe Live", "live")
+        self.engine_combo.addItem("Gemini Transcribe (Non-Live)", "batch")
+        self.engine_combo.addItem("Gemini Transcribe Mix", "mix")
+        self.engine_combo.setToolTip(
+            "Live: gemini-transcribe-live-1 streams and types as you speak; that text is final.\n"
+            "Non-Live: records first, gemini-transcribe-1 transcribes the whole clip when you stop (no live typing).\n"
+            "Mix: live preview while you speak (dimmed in the preview bubble), then "
+            "gemini-transcribe-1 replaces it on stop (preview kept if the batch call fails)."
+        )
+        engine_row.addWidget(self.engine_combo, 1)
+        cl.addLayout(engine_row)
+
+        self.engine_hint = QLabel(
+            "Mix previews live (dimmed) and finalizes with the batch model on stop — "
+            "two API calls per dictation. Live is one stream; Non-Live is one request.",
+            tab,
+        )
+        self.engine_hint.setObjectName("engine_hint")
+        self.engine_hint.setProperty("class", "hint")
+        self.engine_hint.setWordWrap(True)
+        cl.addWidget(self.engine_hint)
         layout.addWidget(card)
 
         hint = QLabel("Get a free key from Google AI Studio, paste it above, then Test Connection.", tab)
@@ -480,10 +523,13 @@ class SettingsDialog(QDialog):
 
         limits_card, limits_cl = self._create_card("API Limits", tab)
         self.limits_note = QLabel(
-            "Live Transcribe: unlimited requests/day and per minute, 20K tokens/min — "
-            "enough for a single user.\n"
+            "Transcribe Live 1 (live streaming): generous free-tier allowance, "
+            "enough for a single user; sessions last up to 10 minutes.\n"
+            "Transcribe 1 (batch/fallback): free on the AI Studio tier, one request "
+            "per dictation (the final step in Mix mode — Mix therefore costs a stream + one request).\n"
             "Flash Lite (rewrite/translate): 500 requests/day, 15/min, 250K tokens/min — "
             "pretty solid for a single user.\n"
+            "Exact per-model RPM/TPM for your project: Google AI Studio → rate-limit view.\n"
             "Privacy note: on the free Google AI Studio tier, Google may review or use "
             "submitted audio/text to improve its products.",
             tab,
@@ -1063,14 +1109,24 @@ class SettingsDialog(QDialog):
 
     @staticmethod
     def _generate_content_models(models: list) -> list:
-        """Model names (without the 'models/' prefix) supporting generateContent."""
+        """Usable model names (without the 'models/' prefix) from /models.
+
+        Keeps generateContent models, Live-API (bidiGenerateContent) models,
+        and any Transcribe model — live-only ASR models like
+        gemini-transcribe-live-1 must not vanish from the dropdowns just
+        because they don't list generateContent.
+        """
         names = []
         for m in models or []:
-            methods = m.get("supportedGenerationMethods", []) or []
-            if "generateContent" not in methods:
-                continue
             name = (m.get("name", "") or "").replace("models/", "").strip()
-            if name and name not in names:
+            if not name or name in names:
+                continue
+            methods = m.get("supportedGenerationMethods", []) or []
+            if (
+                "generateContent" in methods
+                or "bidiGenerateContent" in methods
+                or "transcribe" in name
+            ):
                 names.append(name)
         return names
 
@@ -1103,7 +1159,11 @@ class SettingsDialog(QDialog):
             self.api_key_input.setText(vault_key or config.get("api_key", ""))
         except Exception:
             self.api_key_input.setText(config.get("api_key", ""))
-        self.model_combo.setCurrentText(config.get("model", "gemini-3.5-transcribe-live"))
+        self.model_combo.setCurrentText(config.get("model", "gemini-transcribe-live-1"))
+        engine_idx = self.engine_combo.findData(
+            str(config.get("transcription_engine", "live") or "live").strip().lower()
+        )
+        self.engine_combo.setCurrentIndex(engine_idx if engine_idx != -1 else 0)
 
         cor_idx = self.correct_combo.findData(config.get("correction_level", "high"))
         if cor_idx != -1:
@@ -1181,6 +1241,7 @@ class SettingsDialog(QDialog):
         updates = {
             "api_key": stored_key,
             "model": self.model_combo.currentText().strip(),
+            "transcription_engine": self.engine_combo.currentData() or "live",
             # language_mode intentionally untouched: picked from bar/tray menu.
             "correction_level": self.correct_combo.currentData(),
             "custom_vocabulary": self.vocab_input.text().strip(),

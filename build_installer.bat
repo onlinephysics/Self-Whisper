@@ -17,12 +17,12 @@ if not exist %ISCC% (
     exit /b 1
 )
 
-if not exist "dist\Self-Whisper-2.1.0\Self-Whisper-2.1.0.exe" (
+if not exist "dist\Self-Whisper-2.2.0\Self-Whisper-2.2.0.exe" (
     echo Building the app first...
     call build_exe.bat
     if errorlevel 1 exit /b 1
 ) else (
-    echo Found dist\Self-Whisper-2.1.0 - reusing it. Delete dist\ to force a rebuild.
+    echo Found dist\Self-Whisper-2.2.0 - reusing it. Delete dist\ to force a rebuild.
 )
 
 echo.
@@ -36,7 +36,7 @@ if errorlevel 1 (
 
 echo.
 echo ============================================================
-echo Installer OK: installer-out\Self-Whisper-Setup-2.1.0.exe
+echo Installer OK: installer-out\Self-Whisper-Setup-2.2.0.exe
 echo Users pick the install folder in the wizard. No admin needed.
 echo ============================================================
 pause

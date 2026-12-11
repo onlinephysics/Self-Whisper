@@ -116,26 +116,41 @@ class TranscriptPreviewToast(QWidget):
         self.label.setWordWrap(True)
         self.label.setMaximumWidth(340)
         self.label.setMinimumWidth(160)
-        self.label.setStyleSheet("""
-            QLabel#PreviewBubble {
+        self._provisional = False
+        self._apply_preview_style()
+        layout.addWidget(self.label)
+
+    def _apply_preview_style(self):
+        # Provisional (Mix live preview) text is dimmed so it reads as not
+        # final yet; the batch transcript that replaces it shows full-opacity.
+        color = "rgba(250, 250, 250, 0.62)" if self._provisional else "#fafafa"
+        self.label.setStyleSheet(f"""
+            QLabel#PreviewBubble {{
                 background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(24, 24, 27, 0.96), stop:1 rgba(10, 10, 12, 0.98));
                 border: 1px solid #27272a;
                 border-radius: 10px;
-                color: #fafafa;
+                color: {color};
                 font-family: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', 'Nirmala UI', sans-serif;
                 font-size: 12px;
                 padding: 7px 12px;
-            }
+            }}
         """)
-        layout.addWidget(self.label)
 
-    def show_text(self, text: str, anchor_hud: QWidget):
+    def set_provisional(self, provisional: bool):
+        """Dims (True) or restores (False) the preview text style."""
+        provisional = bool(provisional)
+        if provisional != self._provisional:
+            self._provisional = provisional
+            self._apply_preview_style()
+
+    def show_text(self, text: str, anchor_hud: QWidget, provisional: bool = False):
         clean = (text or "").strip()
         if not clean:
             self.hide()
             return
         if len(clean) > 140:
             clean = "…" + clean[-138:]
+        self.set_provisional(provisional)
         self.label.setText(clean)
         self.label.adjustSize()
         self.adjustSize()
@@ -592,12 +607,16 @@ class FloatingHUD(QWidget):
             except Exception:
                 pass
 
-    def set_preview_text(self, text: str):
-        """Shows live transcript preview bubble above the floating bar when enabled."""
+    def set_preview_text(self, text: str, provisional: bool = False):
+        """Shows live transcript preview bubble above the floating bar when enabled.
+
+        ``provisional`` (Mix mode while the batch transcript is still pending)
+        dims the bubble text; final text is shown at full opacity.
+        """
         if not self._show_preview:
             return
         try:
-            self._preview_toast.show_text(text, self)
+            self._preview_toast.show_text(text, self, provisional=provisional)
         except Exception:
             pass
 

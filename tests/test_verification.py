@@ -483,21 +483,23 @@ class TestSelfWhisper(unittest.TestCase):
             return s._build_setup_message()["setup"]
 
         # Language lock: single-language hints, both hints for mixed modes.
-        self.assertEqual(setup("bn_only", "high")["inputAudioTranscription"]["languageCodes"], ["bn"])
-        self.assertEqual(setup("en_only", "high")["inputAudioTranscription"]["languageCodes"], ["en"])
-        self.assertEqual(setup("bn_primary", "high")["inputAudioTranscription"]["languageCodes"], ["bn", "en"])
-        self.assertEqual(setup("auto", "high")["inputAudioTranscription"]["languageCodes"], ["bn", "en"])
+        # Full BCP-47 codes, as documented for Transcribe Live 1.
+        self.assertEqual(setup("bn_only", "high")["inputAudioTranscription"]["languageCodes"], ["bn-BD"])
+        self.assertEqual(setup("en_only", "high")["inputAudioTranscription"]["languageCodes"], ["en-US"])
+        self.assertEqual(setup("bn_primary", "high")["inputAudioTranscription"]["languageCodes"], ["bn-BD", "en-US"])
+        self.assertEqual(setup("auto", "high")["inputAudioTranscription"]["languageCodes"], ["bn-BD", "en-US"])
         # Unknown mode falls back to mixed hints, never empty.
-        self.assertEqual(setup("xx", "high")["inputAudioTranscription"]["languageCodes"], ["bn", "en"])
+        self.assertEqual(setup("xx", "high")["inputAudioTranscription"]["languageCodes"], ["bn-BD", "en-US"])
 
-        # Formatting control: smart for high/normal, verbatim stays verbatim.
-        self.assertEqual(setup("bn_primary", "high")["inputAudioTranscription"]["mode"], "smart")
-        self.assertEqual(setup("bn_primary", "normal")["inputAudioTranscription"]["mode"], "smart")
-        self.assertEqual(setup("bn_primary", "verbatim")["inputAudioTranscription"]["mode"], "verbatim")
+        # Formatting control: SMART for high/normal, VERBATIM stays verbatim
+        # (uppercase enum spelling used by the Live API).
+        self.assertEqual(setup("bn_primary", "high")["inputAudioTranscription"]["mode"], "SMART")
+        self.assertEqual(setup("bn_primary", "normal")["inputAudioTranscription"]["mode"], "SMART")
+        self.assertEqual(setup("bn_primary", "verbatim")["inputAudioTranscription"]["mode"], "VERBATIM")
 
-        # Rest of the handshake is intact.
+        # Rest of the handshake is intact; default model is Transcribe Live 1.
         msg = setup("en_only", "verbatim")
-        self.assertEqual(msg["model"], "models/gemini-3.5-transcribe-live")
+        self.assertEqual(msg["model"], "models/gemini-transcribe-live-1")
         self.assertEqual(msg["generationConfig"]["responseModalities"], ["TEXT"])
         prompt = msg["systemInstruction"]["parts"][0]["text"]
         self.assertIn("Latin script ONLY", prompt)
@@ -566,8 +568,9 @@ class TestSelfWhisper(unittest.TestCase):
             note = dlg.findChild(type(dlg.limits_note), "limits_note")
             self.assertIsNotNone(note)
             text = note.text()
-            self.assertIn("Live Transcribe", text)
-            self.assertIn("20K", text)
+            self.assertIn("Transcribe Live 1", text)
+            self.assertIn("10 minutes", text)
+            self.assertIn("Transcribe 1 (batch/fallback)", text)
             self.assertIn("Flash Lite", text)
             self.assertIn("500", text)
             self.assertIn("250K", text)
@@ -647,6 +650,358 @@ class TestSelfWhisper(unittest.TestCase):
             self.assertFalse(dlg.history_list.item(0).isHidden())
         finally:
             dlg.close()
+
+    def test_27_new_model_defaults_and_config_migration(self):
+        """Transcribe 1 defaults; saved 3.5 models migrate to the new twins."""
+        import json
+        import tempfile
+        from self_whisper.core.config import ConfigManager, DEFAULT_CONFIG
+
+        self.assertEqual(DEFAULT_CONFIG["model"], "gemini-transcribe-live-1")
+        self.assertEqual(DEFAULT_CONFIG["fallback_model"], "gemini-transcribe-1")
+
+        def migrated(saved):
+            with tempfile.TemporaryDirectory() as d:
+                p = os.path.join(d, "config.json")
+                with open(p, "w", encoding="utf-8") as f:
+                    json.dump(saved, f)
+                cfg = ConfigManager(custom_path=p)
+                return cfg.get("model"), cfg.get("fallback_model")
+
+        self.assertEqual(
+            migrated({"model": "gemini-3.5-transcribe-live", "fallback_model": "gemini-2.0-flash"}),
+            ("gemini-transcribe-live-1", "gemini-transcribe-1"),
+        )
+        self.assertEqual(
+            migrated({"model": "gemini-3.5-transcribe"}),
+            ("gemini-transcribe-1", "gemini-transcribe-1"),
+        )
+        # Deliberate non-transcribe choices are left untouched.
+        self.assertEqual(
+            migrated({"model": "gemini-2.0-flash", "fallback_model": "gemini-2.0-flash-lite"}),
+            ("gemini-2.0-flash", "gemini-2.0-flash-lite"),
+        )
+
+    def test_28_model_classification(self):
+        """Live vs batch classification, incl. models/ prefixes."""
+        from self_whisper.transcription import gemini_live as gl
+
+        self.assertTrue(gl.is_live_transcribe_model("gemini-transcribe-live-1"))
+        self.assertTrue(gl.is_live_transcribe_model("models/gemini-3.5-transcribe-live"))
+        self.assertTrue(gl.is_batch_transcribe_model("gemini-transcribe-1"))
+        self.assertTrue(gl.is_batch_transcribe_model("models/gemini-3.5-transcribe"))
+        # The twins are never interchangeable.
+        self.assertFalse(gl.is_batch_transcribe_model("gemini-transcribe-live-1"))
+        self.assertFalse(gl.is_live_transcribe_model("gemini-transcribe-1"))
+        self.assertFalse(gl.is_live_model("gemini-transcribe-1"))
+        self.assertTrue(gl.is_live_model("gemini-transcribe-live-1"))
+        self.assertTrue(gl.is_live_model("gemini-2.0-flash"))
+        self.assertFalse(gl.is_live_model(""))
+        self.assertFalse(gl.is_batch_transcribe_model("gemini-2.0-flash"))
+
+    def test_29_setup_message_custom_vocabulary(self):
+        """Native customVocabulary rides in the setup; absent when unset."""
+        from self_whisper.transcription.gemini_live import GeminiLiveSession
+
+        s = GeminiLiveSession(api_key="k", custom_vocabulary="SelfStudy, Dhaka\nPyQt6")
+        at = s._build_setup_message()["setup"]["inputAudioTranscription"]
+        self.assertEqual(at["customVocabulary"], ["SelfStudy", "Dhaka", "PyQt6"])
+
+        s2 = GeminiLiveSession(api_key="k")
+        at2 = s2._build_setup_message()["setup"]["inputAudioTranscription"]
+        self.assertNotIn("customVocabulary", at2)
+        # Endpoint is the documented v1beta Live API.
+        self.assertIn("v1beta.GenerativeService.BidiGenerateContent", s2._get_ws_url())
+
+    def test_30_smart_cumulative_vs_verbatim_append(self):
+        """SMART finals REPLACE the buffer; VERBATIM finals APPEND segments."""
+        from self_whisper.transcription.gemini_live import GeminiLiveSession
+
+        def located(corr):
+            seen = []
+            s = GeminiLiveSession(api_key="k", correction_level=corr, on_text_delta=seen.append)
+            return s, seen
+
+        # SMART (high): second final is the whole session text, not a delta.
+        s, _ = located("high")
+        s._apply_server_content({"inputTranscription": {"text": "Hello world."}})
+        self.assertEqual(s.committed_text, "Hello world.")
+        s._apply_server_content({"inputTranscription": {"text": "Hello world. How are you?"}})
+        self.assertEqual(s.committed_text, "Hello world. How are you?")
+        # Interim previews committed + live words without committing them.
+        s._apply_server_content({"interimInputTranscription": {"text": "I am fine"}})
+        self.assertEqual(s._current_transcript, "Hello world. How are you? I am fine")
+        self.assertEqual(s.committed_text, "Hello world. How are you?")
+        # Unset text in SMART = cleared session text.
+        s._apply_server_content({"inputTranscription": {}})
+        self.assertEqual(s.committed_text, "")
+
+        # VERBATIM: finals are per-segment deltas and must append.
+        s2, _ = located("verbatim")
+        s2._apply_server_content({"inputTranscription": {"text": "Hello world."}})
+        s2._apply_server_content({"inputTranscription": {"text": "How are you?"}})
+        self.assertEqual(s2.committed_text, "Hello world. How are you?")
+        # Empty verbatim segment never wipes prior text.
+        s2._apply_server_content({"inputTranscription": {}})
+        self.assertEqual(s2.committed_text, "Hello world. How are you?")
+
+    def test_31_batch_fallback_payload_parse_and_routing(self):
+        """Transcribe 1 REST payload, audioTranscription parsing, live reroute."""
+        import json
+        from unittest import mock
+        from self_whisper.transcription.gemini_live import GeminiTranscribeFallback as fb
+
+        captured = {}
+
+        def fake_open(req, timeout=None):
+            captured["url"] = req.full_url
+            captured["payload"] = json.loads(req.data.decode("utf-8"))
+            body = json.dumps({"candidates": [{"content": {"parts": [
+                {"audioTranscription": {"text": "আমি"}},
+                {"audioTranscription": {"text": "ঠিক আছি।"}},
+            ]}}]}).encode("utf-8")
+            resp = mock.MagicMock()
+            resp.read.return_value = body
+            resp.__enter__.return_value = resp
+            return resp
+
+        pcm = b"\x00\x00" * 1600  # 0.1s of silence
+        with mock.patch("urllib.request.urlopen", side_effect=fake_open):
+            out = fb.transcribe_audio_clip(
+                pcm, "test-key", model="gemini-transcribe-1",
+                correction_level="high", language_mode="bn_primary",
+                custom_vocabulary="SelfStudy, Dhaka",
+            )
+        self.assertEqual(out, "আমি ঠিক আছি।")
+        self.assertIn("models/gemini-transcribe-1:generateContent", captured["url"])
+        atc = captured["payload"]["generationConfig"]["audioTranscriptionConfig"]
+        self.assertEqual(atc["mode"], "SMART")
+        self.assertEqual(atc["languageCodes"], ["bn-BD", "en-US"])
+        self.assertEqual(atc["customVocabulary"], ["SelfStudy", "Dhaka"])
+        parts = captured["payload"]["contents"][0]["parts"]
+        self.assertEqual(parts[1]["inlineData"]["mimeType"], "audio/wav")
+
+        # Live-only model reroutes to its batch twin instead of failing REST.
+        with mock.patch("urllib.request.urlopen", side_effect=fake_open):
+            fb.transcribe_audio_clip(pcm, "test-key", model="gemini-transcribe-live-1")
+        self.assertIn("models/gemini-transcribe-1:generateContent", captured["url"])
+
+        # General models keep the plain payload (no audioTranscriptionConfig).
+        plain_resp = mock.MagicMock()
+        plain_resp.read.return_value = json.dumps(
+            {"candidates": [{"content": {"parts": [{"text": "plain result"}]}}]}
+        ).encode("utf-8")
+        plain_resp.__enter__.return_value = plain_resp
+        with mock.patch("urllib.request.urlopen", return_value=plain_resp) as opener:
+            out2 = fb.transcribe_audio_clip(pcm, "test-key", model="gemini-2.0-flash")
+        self.assertEqual(out2, "plain result")
+        payload2 = json.loads(opener.call_args[0][0].data.decode("utf-8"))
+        self.assertNotIn("audioTranscriptionConfig", payload2["generationConfig"])
+
+    def test_32_batch_fallback_empty_and_http_error(self):
+        """Batch fallback: no network on empty audio; '' on HTTP errors."""
+        import io
+        import urllib.error
+        from unittest import mock
+        from self_whisper.transcription.gemini_live import GeminiTranscribeFallback as fb
+
+        with mock.patch("urllib.request.urlopen") as fake_open:
+            self.assertEqual(fb.transcribe_audio_clip(b"", "k", model="gemini-transcribe-1"), "")
+            fake_open.assert_not_called()
+
+        err = urllib.error.HTTPError(
+            url="http://x", code=400, msg="bad", hdrs=None,
+            fp=io.BytesIO(b'{"error": "bad"}'),
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=err):
+            self.assertEqual(
+                fb.transcribe_audio_clip(b"\x00\x00" * 100, "k", model="gemini-transcribe-1"), "")
+
+    def test_33_settings_models_and_live_filter(self):
+        """Settings offers both new models; bidi-only live models survive Fetch."""
+        # NOTE: set the offscreen platform before importing any Qt module
+        # (same ordering as test_18); importing settings_dialog first can
+        # crash QApplication creation on headless Windows.
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PyQt6.QtWidgets import QApplication
+            from self_whisper.ui.settings_dialog import SettingsDialog
+            # Bind the app: a bare expression lets PyQt destroy the
+            # QApplication before the dialog is built (native crash).
+            app = QApplication.instance() or QApplication([])
+            self.assertIsNotNone(app)
+            dlg = SettingsDialog()
+        except Exception as e:
+            self.skipTest(f"Cannot build dialog headless: {e}")
+            return
+
+        names = SettingsDialog._generate_content_models([
+            {"name": "models/gemini-transcribe-live-1",
+             "supportedGenerationMethods": ["bidiGenerateContent"]},
+            {"name": "models/gemini-transcribe-1",
+             "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/embedding-001", "supportedGenerationMethods": ["embedContent"]},
+        ])
+        self.assertEqual(names, ["gemini-transcribe-live-1", "gemini-transcribe-1"])
+        try:
+            items = [dlg.model_combo.itemText(i) for i in range(dlg.model_combo.count())]
+            self.assertIn("gemini-transcribe-live-1", items)
+            self.assertIn("gemini-transcribe-1", items)
+            self.assertEqual(items[0], "gemini-transcribe-live-1")
+            self.assertIsNotNone(dlg.findChild(type(dlg.model_hint), "model_hint"))
+            self.assertIn("batch", dlg.model_hint.text())
+        finally:
+            dlg.close()
+
+    def test_34_engine_plan_resolution(self):
+        """Live/Batch/Mix plan resolution against the model setting."""
+        from self_whisper.transcription import gemini_live as gl
+
+        P = gl.resolve_transcription_plan
+        # Live engine streams with a live model; batch role = configured fallback.
+        self.assertEqual(
+            P("live", "gemini-transcribe-live-1", "gemini-transcribe-1"),
+            ("live", "gemini-transcribe-live-1", "gemini-transcribe-1"),
+        )
+        self.assertEqual(
+            P("live", "gemini-2.0-flash", "gemini-2.0-flash-lite"),
+            ("live", "gemini-2.0-flash", "gemini-2.0-flash-lite"),
+        )
+        # Batch engine never streams; selected batch model is honoured.
+        self.assertEqual(
+            P("batch", "gemini-transcribe-1", "gemini-transcribe-1"),
+            ("batch", "gemini-transcribe-live-1", "gemini-transcribe-1"),
+        )
+        self.assertEqual(P("batch", "gemini-transcribe-live-1", "")[2], "gemini-transcribe-1")
+        # Mix pairs the live twin with the batch twin.
+        self.assertEqual(
+            P("mix", "gemini-transcribe-live-1", ""),
+            ("mix", "gemini-transcribe-live-1", "gemini-transcribe-1"),
+        )
+        self.assertEqual(
+            P("mix", "gemini-transcribe-1", ""),
+            ("mix", "gemini-transcribe-live-1", "gemini-transcribe-1"),
+        )
+        self.assertEqual(
+            P("mix", "gemini-3.5-transcribe", ""),
+            ("mix", "gemini-transcribe-live-1", "gemini-3.5-transcribe"),
+        )
+        # Unknown/empty engine derives from the model (pre-engine configs).
+        self.assertEqual(P("", "gemini-transcribe-1", "")[0], "batch")
+        self.assertEqual(P("bogus", "gemini-transcribe-live-1", "")[0], "live")
+        self.assertEqual(P(None, "", "")[0], "live")
+
+    def test_35_choose_mix_final(self):
+        """Mix final: batch wins; empty batch keeps the live preview."""
+        from self_whisper.transcription.gemini_live import choose_mix_final
+
+        self.assertEqual(choose_mix_final("batch text", "live text"), "batch text")
+        self.assertEqual(choose_mix_final("", "live text"), "live text")
+        self.assertEqual(choose_mix_final("  ", "live text"), "live text")
+        self.assertEqual(choose_mix_final("batch text", ""), "batch text")
+        self.assertEqual(choose_mix_final("", ""), "")
+
+    def test_36_engine_config_migration(self):
+        """Saved configs without an engine derive it from the model choice."""
+        import json
+        import tempfile
+        from self_whisper.core.config import ConfigManager, DEFAULT_CONFIG
+
+        self.assertEqual(DEFAULT_CONFIG["transcription_engine"], "live")
+
+        def engine_of(saved):
+            with tempfile.TemporaryDirectory() as d:
+                p = os.path.join(d, "config.json")
+                with open(p, "w", encoding="utf-8") as f:
+                    json.dump(saved, f)
+                return ConfigManager(custom_path=p).get("transcription_engine")
+
+        self.assertEqual(engine_of({"model": "gemini-transcribe-live-1"}), "live")
+        self.assertEqual(engine_of({"model": "gemini-transcribe-1"}), "batch")
+        self.assertEqual(engine_of({"model": "gemini-3.5-transcribe"}), "batch")
+        self.assertEqual(engine_of({"model": "gemini-2.0-flash"}), "live")
+        # Explicit engine choices (incl. Mix) survive; junk re-derives.
+        self.assertEqual(engine_of({"model": "gemini-transcribe-live-1", "transcription_engine": "mix"}), "mix")
+        self.assertEqual(engine_of({"model": "gemini-transcribe-live-1", "transcription_engine": "bogus"}), "live")
+
+    def test_37_preview_bubble_provisional_dimming(self):
+        """Mix preview bubble is dimmed while provisional, full when final."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PyQt6.QtWidgets import QApplication
+            from self_whisper.ui.floating_hud import TranscriptPreviewToast
+
+            app = QApplication.instance() or QApplication([])
+            self.assertIsNotNone(app)
+            toast = TranscriptPreviewToast()
+        except Exception as e:
+            self.skipTest(f"Cannot build HUD headless: {e}")
+            return
+        try:
+            toast.set_provisional(True)
+            self.assertIn("rgba(250, 250, 250, 0.62)", toast.label.styleSheet())
+            toast.set_provisional(False)
+            self.assertIn("color: #fafafa", toast.label.styleSheet())
+            self.assertNotIn("0.62", toast.label.styleSheet())
+        finally:
+            toast.close()
+
+    def test_38_batch_files_upload_for_long_clips(self):
+        """Long WAV clips go through the Files API (upload, poll, fileData, delete)."""
+        import json
+        from unittest import mock
+        from self_whisper.transcription import gemini_live as gl
+        from self_whisper.transcription.gemini_live import GeminiTranscribeFallback as fb
+
+        calls = []
+
+        def fake_resp(body, headers=None):
+            resp = mock.MagicMock()
+            resp.read.return_value = json.dumps(body).encode("utf-8")
+            resp.headers.get.side_effect = lambda k, _h=headers or {}: _h.get(k)
+            resp.__enter__.return_value = resp
+            resp.__exit__.return_value = False
+            return resp
+
+        def fake_open(req, timeout=None):
+            url, method = req.full_url, req.get_method()
+            calls.append((method, url))
+            if "/upload/v1beta/files" in url:
+                self.assertEqual(req.headers.get("X-goog-upload-command"), "start")
+                return fake_resp({}, {"x-goog-upload-url": "https://upload.example/session"})
+            if url == "https://upload.example/session":
+                self.assertEqual(req.headers.get("X-goog-upload-command"), "upload, finalize")
+                return fake_resp({"file": {
+                    "name": "files/abc123",
+                    "uri": "https://generativelanguage.googleapis.com/v1beta/files/abc123",
+                    "state": "PROCESSING",
+                }})
+            if url.endswith("/v1beta/files/abc123") and method == "GET":
+                return fake_resp({"name": "files/abc123", "state": "ACTIVE"})
+            if url.endswith("/v1beta/files/abc123") and method == "DELETE":
+                return fake_resp({})
+            if ":generateContent" in url:
+                payload = json.loads(req.data.decode("utf-8"))
+                part = payload["contents"][0]["parts"][1]
+                self.assertIn("fileData", part)
+                self.assertEqual(part["fileData"]["mimeType"], "audio/wav")
+                return fake_resp({"candidates": [{"content": {"parts": [
+                    {"audioTranscription": {"text": "uploaded transcript"}},
+                ]}}]})
+            raise AssertionError(f"unexpected request {method} {url}")
+
+        # Force the Files path with a tiny threshold instead of a 15 MB clip.
+        with mock.patch.object(gl, "INLINE_WAV_LIMIT_BYTES", 10), \
+                mock.patch("urllib.request.urlopen", side_effect=fake_open), \
+                mock.patch("time.sleep", lambda *_a, **_k: None):
+            out = fb.transcribe_audio_clip(
+                b"\x00\x00" * 1600, "test-key", model="gemini-transcribe-1", timeout=5,
+            )
+        self.assertEqual(out, "uploaded transcript")
+        self.assertEqual(
+            [m for m, _u in calls],
+            ["POST", "POST", "GET", "POST", "DELETE"],
+        )
 
 
 if __name__ == "__main__":

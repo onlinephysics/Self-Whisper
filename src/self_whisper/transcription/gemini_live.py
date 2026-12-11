@@ -1,7 +1,10 @@
 """
 Self-Whisper Gemini Live Client
 Manages real-time bidirectional streaming over WebSockets to Google AI Studio Live API
-(supporting gemini-3.5-transcribe-live, gemini-2.0-flash, and REST fallback).
+(gemini-transcribe-live-1 by default; gemini-3.5-transcribe-live and the
+conversational gemini-2.0-flash remain selectable), plus the non-streaming
+gemini-transcribe-1 batch model used as the REST fallback / record-then-
+transcribe engine.
 Enforces Bangla-first multilingual transcription, auto-correction, and intelligent punctuation.
 """
 
@@ -83,9 +86,18 @@ STRICT_OUTPUT_SUFFIX = (
 )
 
 
+def parse_custom_vocabulary(custom_vocabulary: str = "") -> list:
+    """Parses the comma/newline-separated custom-vocabulary setting into terms."""
+    return [
+        t.strip()
+        for t in (custom_vocabulary or "").replace("\n", ",").split(",")
+        if t.strip()
+    ]
+
+
 def _format_vocabulary_block(custom_vocabulary: str = "") -> str:
     """Formats optional custom vocabulary / proper-noun hints for prompts."""
-    terms = [t.strip() for t in (custom_vocabulary or "").replace("\n", ",").split(",") if t.strip()]
+    terms = parse_custom_vocabulary(custom_vocabulary)
     if not terms:
         return ""
     joined = ", ".join(terms[:100])
@@ -93,6 +105,105 @@ def _format_vocabulary_block(custom_vocabulary: str = "") -> str:
         "\n\nCUSTOM VOCABULARY & PROPER NOUNS:\n"
         f"Prefer these exact spellings and terms when phonetically matched: {joined}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Model classification (Dec 2026 Gemini Transcribe 1 / Transcribe Live 1).
+#
+# The two new models are NOT interchangeable:
+# - gemini-transcribe-live-1: Live API only (WebSocket BidiGenerateContent
+#   streaming, interim + finalized transcripts). Drop-in replacement for
+#   gemini-3.5-transcribe-live with the same setup schema.
+# - gemini-transcribe-1: non-streaming only (generateContent / Interactions
+#   API on a complete audio clip; up to 8 hours, custom vocabulary, SMART /
+#   VERBATIM modes). Drop-in replacement for gemini-3.5-transcribe. It has
+#   no Live API support, so selecting it means record-then-transcribe.
+# Conversational models (gemini-2.0-flash etc.) also stream over the Live
+# API in this app (via modelTurn parts), so they count as "live" here.
+BATCH_TRANSCRIBE_MODELS = frozenset({
+    "gemini-transcribe-1",
+    "gemini-3.5-transcribe",
+})
+
+LIVE_TRANSCRIBE_MODELS = frozenset({
+    "gemini-transcribe-live-1",
+    "gemini-3.5-transcribe-live",
+})
+
+
+def clean_model_name(model: str = "") -> str:
+    """Strips the optional 'models/' prefix and whitespace from a model id."""
+    return (model or "").replace("models/", "").strip()
+
+
+def is_batch_transcribe_model(model: str = "") -> bool:
+    """True for non-streaming ASR models (gemini-transcribe-1 family)."""
+    return clean_model_name(model) in BATCH_TRANSCRIBE_MODELS
+
+
+def is_live_transcribe_model(model: str = "") -> bool:
+    """True for streaming ASR models (gemini-transcribe-live-1 family)."""
+    return clean_model_name(model) in LIVE_TRANSCRIBE_MODELS
+
+
+def is_live_model(model: str = "") -> bool:
+    """True if the model is driven over the Live API WebSocket in this app.
+
+    Covers the transcribe-live family plus conversational live models such
+    as gemini-2.0-flash (selected models stream; batch models do not).
+    """
+    clean = clean_model_name(model)
+    if clean in BATCH_TRANSCRIBE_MODELS or "transcribe" in clean and clean not in LIVE_TRANSCRIBE_MODELS:
+        return False
+    return clean in LIVE_TRANSCRIBE_MODELS or clean.startswith("gemini-")
+
+
+TRANSCRIPTION_ENGINES = ("live", "batch", "mix")
+
+
+def resolve_transcription_plan(engine: str = "", model: str = "", fallback_model: str = ""):
+    """Resolves (engine, live_model, batch_model) from the engine + model settings.
+
+    - ``live``: stream with the live model; its text is final. ``batch_model``
+      is the configured fallback, used only when the stream returns nothing.
+    - ``batch``: never connect; transcribe the whole clip with the batch model.
+    - ``mix``: stream a live preview with the live model (shown provisional),
+      then always transcribe the whole clip with the batch model on stop and
+      let that text win (see {@link choose_mix_final}).
+
+    The selected ``model`` is honoured whenever it fits the role the engine
+    needs from it: a batch model selected as ``model`` stays the batch model
+    in batch/mix (and the live twin previews in mix), a live model stays the
+    live model in live/mix (and ``gemini-transcribe-1`` batches in mix).
+    An unknown/empty engine derives from the model, as before this setting
+    existed: batch model -> ``batch``, anything else -> ``live``.
+    """
+    clean_model = clean_model_name(model)
+    clean_fallback = clean_model_name(fallback_model)
+
+    eng = (engine or "").strip().lower()
+    if eng not in TRANSCRIPTION_ENGINES:
+        eng = "batch" if is_batch_transcribe_model(clean_model) else "live"
+
+    live_model = clean_model if is_live_model(clean_model) else "gemini-transcribe-live-1"
+
+    if is_batch_transcribe_model(clean_model):
+        batch_model = clean_model
+    elif eng in ("batch", "mix"):
+        batch_model = "gemini-transcribe-1"
+    else:  # live: stream-empty fallback keeps the configured fallback model
+        batch_model = clean_fallback or "gemini-transcribe-1"
+
+    return eng, live_model, batch_model
+
+
+def choose_mix_final(batch_text: str = "", live_text: str = "") -> str:
+    """The Mix final text: the batch transcript wins when it heard anything.
+
+    An empty batch result means the batch model heard no speech; it never
+    overrules a non-empty live preview (that text is kept instead).
+    """
+    return (batch_text or "").strip() or (live_text or "").strip()
 
 
 def build_system_prompt(
@@ -184,24 +295,28 @@ def build_rewrite_prompt(
 
 
 # Documented transcription controls for gemini-*-transcribe-live (Live API):
-# - inputAudioTranscription.mode: "smart" (filler cleanup + formatting) or
-#   "verbatim" (exact words). Mapped from correction_level.
-# - inputAudioTranscription.languageCodes: BCP-47 hints that reduce wrong-
-#   language detection (e.g. Hindi leak on Bangla speech), especially on
-#   short clips. This is the documented language lock — system-instruction
+# - inputAudioTranscription.mode: "SMART" (filler cleanup + formatting) or
+#   "VERBATIM" (exact words). Mapped from correction_level. NOTE the casing:
+#   the Live API and generateContent spell these uppercase, while the
+#   Interactions API spells them lowercase ("smart"/"verbatim").
+# - inputAudioTranscription.languageCodes: full BCP-47 hints that reduce
+#   wrong-language detection (e.g. Hindi leak on Bangla speech), especially
+#   on short clips. This is the documented language lock — system-instruction
 #   prose alone does not reliably constrain the transcribe model.
-TRANSCRIBE_MODES = {"high": "smart", "normal": "smart", "verbatim": "verbatim"}
+# - inputAudioTranscription.customVocabulary: native speech-biasing terms
+#   (up to 1,000; best results with ~100), in addition to the prompt block.
+TRANSCRIBE_MODES = {"high": "SMART", "normal": "SMART", "verbatim": "VERBATIM"}
 TRANSCRIBE_LANGUAGE_HINTS = {
-    "bn_primary": ["bn", "en"],
-    "bn_only": ["bn"],
-    "en_only": ["en"],
-    "auto": ["bn", "en"],
+    "bn_primary": ["bn-BD", "en-US"],
+    "bn_only": ["bn-BD"],
+    "en_only": ["en-US"],
+    "auto": ["bn-BD", "en-US"],
 }
 
 
 def transcribe_mode(correction_level: str = "high") -> str:
-    """Documented inputAudioTranscription.mode for a correction level."""
-    return TRANSCRIBE_MODES.get(correction_level, "smart")
+    """Documented Live/generateContent transcription mode for a correction level."""
+    return TRANSCRIBE_MODES.get(correction_level, "SMART")
 
 
 def transcribe_language_hints(language_mode: str = "bn_primary") -> list:
@@ -236,8 +351,8 @@ class GeminiLiveSession:
     def __init__(
         self,
         api_key: str,
-        model: str = "gemini-3.5-transcribe-live",
-        fallback_model: str = "gemini-2.0-flash",
+        model: str = "gemini-transcribe-live-1",
+        fallback_model: str = "gemini-transcribe-1",
         correction_level: str = "high",
         language_mode: str = "bn_primary",
         custom_vocabulary: str = "",
@@ -286,8 +401,19 @@ class GeminiLiveSession:
     def _get_language_hints(self) -> list:
         return transcribe_language_hints(self.language_mode)
 
+    def _get_custom_vocabulary(self) -> list:
+        """Native speech-biasing terms (documented limit: 1,000 terms)."""
+        return parse_custom_vocabulary(self.custom_vocabulary)[:1000]
+
     def _build_setup_message(self) -> dict:
         """Pure builder for the Bidi setup handshake (testable, no I/O)."""
+        transcription: dict = {
+            "mode": self._get_transcribe_mode(),
+            "languageCodes": self._get_language_hints(),
+        }
+        terms = self._get_custom_vocabulary()
+        if terms:
+            transcription["customVocabulary"] = terms
         return {
             "setup": {
                 "model": self._get_model_name(self.model),
@@ -304,12 +430,17 @@ class GeminiLiveSession:
                 },
                 # Documented language lock + formatting control. Without
                 # languageCodes the server guesses per clip (Hindi leak).
-                "inputAudioTranscription": {
-                    "mode": self._get_transcribe_mode(),
-                    "languageCodes": self._get_language_hints(),
-                },
+                "inputAudioTranscription": transcription,
             }
         }
+
+    def _get_ws_url(self) -> str:
+        """Live API WebSocket endpoint (v1beta, as in the current docs)."""
+        return (
+            "wss://generativelanguage.googleapis.com/ws/"
+            "google.ai.generativelanguage.v1beta.GenerativeService."
+            f"BidiGenerateContent?key={self.api_key}"
+        )
 
     def set_language_mode(self, language_mode: str):
         """Updates language live (takes effect on next turn; no reconnect needed)."""
@@ -344,7 +475,7 @@ class GeminiLiveSession:
         import websockets
 
         target_model = self.model
-        url = f"wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent?key={self.api_key}"
+        url = self._get_ws_url()
 
         if self.on_status_change:
             self.on_status_change("connecting")
@@ -382,6 +513,58 @@ class GeminiLiveSession:
             self._is_connected = False
             self.ws = None
 
+    def _apply_server_content(self, server_content: dict):
+        """Applies one serverContent payload to the transcript buffers.
+
+        Mode semantics (gemini-transcribe-live-1 / 3.5-transcribe-live docs):
+        - VERBATIM: inputTranscription.text is only the finished segment ->
+          append it to the committed buffer.
+        - SMART: inputTranscription.text is the ENTIRE cumulative session
+          transcript (cleaned/formatted, voice edits applied) -> REPLACE
+          the buffer. Appending here duplicates earlier turns. An unset
+          text means the session text was cleared -> treat as "".
+        Interim text is a live preview only (committed + interim); in SMART
+        mode it streams the literal spoken words until the final replaces it.
+        """
+        server_content = server_content or {}
+
+        # 1. Interim Real-Time Transcription (transcribe-live models)
+        interim = server_content.get("interimInputTranscription")
+        if interim and interim.get("text"):
+            txt = interim["text"]
+            self.interim_text = txt
+            full = (self.committed_text + " " + txt).strip() if self.committed_text else txt
+            self._current_transcript = full
+            if self.on_text_delta:
+                self.on_text_delta(full)
+
+        # 2. Final Input Transcription (transcribe-live models)
+        if "inputTranscription" in server_content:
+            final_inp = server_content.get("inputTranscription") or {}
+            txt = (final_inp.get("text") or "").strip()
+            if self._get_transcribe_mode() == "SMART":
+                self.committed_text = txt
+            elif txt:
+                if self.committed_text:
+                    self.committed_text = self.committed_text.rstrip() + " " + txt
+                else:
+                    self.committed_text = txt
+            self.interim_text = ""
+            self._current_transcript = self.committed_text
+            if self.on_text_delta:
+                self.on_text_delta(self.committed_text)
+
+        # 3. Model Turn (gemini-2.0-flash / conversational live model)
+        model_turn = server_content.get("modelTurn")
+        if model_turn:
+            parts = model_turn.get("parts", [])
+            for part in parts:
+                text = part.get("text", "")
+                if text:
+                    self._current_transcript += text
+                    if self.on_text_delta:
+                        self.on_text_delta(self._current_transcript)
+
     async def _receive_loop(self, ws, setup_done=None):
         """Processes real-time server messages and handles all Gemini Live formats."""
         try:
@@ -397,43 +580,9 @@ class GeminiLiveSession:
 
                 server_content = data.get("serverContent", {})
 
-                # 2. Interim Real-Time Transcription (gemini-3.5-transcribe-live)
-                interim = server_content.get("interimInputTranscription")
-                if interim and "text" in interim:
-                    txt = interim["text"]
-                    if txt:
-                        self.interim_text = txt
-                        full = (self.committed_text + " " + txt).strip() if self.committed_text else txt
-                        self._current_transcript = full
-                        if self.on_text_delta:
-                            self.on_text_delta(full)
+                self._apply_server_content(server_content)
 
-                # 3. Final Input Transcription (gemini-3.5-transcribe-live)
-                final_inp = server_content.get("inputTranscription")
-                if final_inp and "text" in final_inp:
-                    txt = final_inp["text"].strip()
-                    if txt:
-                        if self.committed_text:
-                            self.committed_text = self.committed_text.rstrip() + " " + txt
-                        else:
-                            self.committed_text = txt
-                        self.interim_text = ""
-                        self._current_transcript = self.committed_text
-                        if self.on_text_delta:
-                            self.on_text_delta(self.committed_text)
-
-                # 4. Model Turn (gemini-2.0-flash / conversational live model)
-                model_turn = server_content.get("modelTurn")
-                if model_turn:
-                    parts = model_turn.get("parts", [])
-                    for part in parts:
-                        text = part.get("text", "")
-                        if text:
-                            self._current_transcript += text
-                            if self.on_text_delta:
-                                self.on_text_delta(self._current_transcript)
-
-                # 5. Turn Complete notification
+                # Turn Complete notification
                 if server_content.get("turnComplete"):
                     final_text = self._current_transcript.strip()
                     print(f"[GeminiLive] Turn complete received with text: {final_text}")
@@ -554,90 +703,276 @@ class GeminiLiveSession:
             self.loop.call_soon_threadsafe(self._send_queue.put_nowait, None)
 
 
+# WAV clips up to this size go inline in the generateContent request; longer
+# ones use the Files API (resumable upload), like the OpenCode plugin's batch
+# client. 15 MB of WAV is ~8 minutes of 16 kHz speech — well under the
+# documented 100 MB inline request limit, and keeps ordinary dictations to a
+# single request.
+INLINE_WAV_LIMIT_BYTES = 15 * 1024 * 1024
+
+
 class GeminiTranscribeFallback:
     """
-    High-reliability REST fallback client.
-    Note: If model is gemini-3.5-transcribe-live, it automatically routes to gemini-2.0-flash
-    because transcribe-live is an exclusive WebSocket (BidiGenerateContent) model.
+    High-reliability REST fallback client (generateContent).
+
+    Model routing:
+    - Batch ASR models (gemini-transcribe-1, gemini-3.5-transcribe) get the
+      documented audioTranscriptionConfig (languageCodes, customVocabulary,
+      SMART/VERBATIM mode) alongside the usual script-rules prompt, and the
+      reply is read from parts[].audioTranscription.text.
+    - Live-only ASR models (gemini-transcribe-live-1, gemini-3.5-transcribe-
+      live) cannot do REST at all, so they reroute to gemini-transcribe-1.
+    - Any other model (e.g. gemini-2.0-flash) keeps the plain prompt+audio
+      payload it has always used.
     """
 
     @staticmethod
-    def transcribe_audio_clip(
-        pcm_bytes: bytes,
-        api_key: str,
-        model: str = "gemini-2.0-flash",
-        sample_rate: int = 16000,
-        correction_level: str = "high",
-        language_mode: str = "bn_primary",
-        custom_vocabulary: str = "",
-    ) -> str:
-        if not pcm_bytes:
-            return ""
-
-        # Ensure we use a model that supports REST generateContent
-        clean_model = model.replace("models/", "").strip()
-        if "transcribe-live" in clean_model:
-            clean_model = "gemini-2.0-flash"
-
-        # Build WAV in memory
+    def _pcm_to_wav_bytes(pcm_bytes: bytes, sample_rate: int = 16000) -> bytes:
         wav_buffer = io.BytesIO()
         with wave.open(wav_buffer, "wb") as wf:
             wf.setnchannels(1)
             wf.setsampwidth(2)
             wf.setframerate(sample_rate)
             wf.writeframes(pcm_bytes)
-        wav_data = wav_buffer.getvalue()
+        return wav_buffer.getvalue()
 
-        b64_wav = base64.b64encode(wav_data).decode("utf-8")
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{clean_model}:generateContent?key={api_key}"
+    @staticmethod
+    def _pcm_to_wav_base64(pcm_bytes: bytes, sample_rate: int = 16000) -> str:
+        return base64.b64encode(
+            GeminiTranscribeFallback._pcm_to_wav_bytes(pcm_bytes, sample_rate)
+        ).decode("utf-8")
 
-        prompt = build_system_prompt(language_mode, correction_level, custom_vocabulary)
+    @staticmethod
+    def _build_payload(
+        clean_model: str,
+        audio_part: dict,
+        prompt: str,
+        correction_level: str = "high",
+        language_mode: str = "bn_primary",
+        custom_vocabulary: str = "",
+    ) -> dict:
+        """Pure generateContent payload builder (testable, no I/O).
 
-        payload = {
+        `audio_part` is a ready-made Part: ``inlineData`` for short clips or
+        ``fileData`` (Files API URI) for long ones.
+        """
+        generation_config: dict = {"temperature": 0.1}
+        if is_batch_transcribe_model(clean_model):
+            transcription: dict = {
+                "languageCodes": transcribe_language_hints(language_mode),
+                "mode": transcribe_mode(correction_level),
+            }
+            terms = parse_custom_vocabulary(custom_vocabulary)[:1000]
+            if terms:
+                transcription["customVocabulary"] = terms
+            generation_config["audioTranscriptionConfig"] = transcription
+        return {
             "contents": [
                 {
                     "parts": [
                         {"text": prompt + "\n\nTranscribe the following spoken audio accurately:"},
-                        {
-                            "inlineData": {
-                                "mimeType": "audio/wav",
-                                "data": b64_wav,
-                            }
-                        },
+                        audio_part,
                     ]
                 }
             ],
-            "generationConfig": {
-                "temperature": 0.1,
-            },
+            "generationConfig": generation_config,
         }
 
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
+    @staticmethod
+    def _parse_response_text(res_json: dict) -> str:
+        """Extracts transcript text from a generateContent response.
 
-        try:
-            with urllib.request.urlopen(req, timeout=12) as response:
-                res_json = json.loads(response.read().decode("utf-8"))
-                candidates = res_json.get("candidates", [])
-                if candidates:
-                    parts = candidates[0].get("content", {}).get("parts", [])
-                    if parts:
-                        text = parts[0].get("text", "").strip()
-                        if contains_devanagari(text):
-                            print("[GeminiFallback] WARNING: fallback output contains "
-                                  f"Devanagari (mode={language_mode}); prompt forbids Hindi.")
-                        return text
-        except urllib.error.HTTPError as e:
-            err_msg = e.read().decode("utf-8")
-            print(f"[GeminiFallback] HTTP Error: {e.code} - {err_msg}")
-        except Exception as e:
-            print(f"[GeminiFallback] Request Error: {e}")
-
+        Batch ASR replies carry parts[].audioTranscription.text (join all
+        parts with spaces, per the docs); general models use parts[].text.
+        """
+        candidates = (res_json or {}).get("candidates", []) or []
+        if not candidates:
+            return ""
+        parts = candidates[0].get("content", {}).get("parts", []) or []
+        audio_texts = [
+            (part.get("audioTranscription") or {}).get("text", "").strip()
+            for part in parts
+            if (part.get("audioTranscription") or {}).get("text")
+        ]
+        if audio_texts:
+            return " ".join(audio_texts).strip()
+        if parts:
+            return (parts[0].get("text", "") or "").strip()
         return ""
+
+    @staticmethod
+    def _upload_wav_file(wav_bytes: bytes, api_key: str, timeout: int = 30):
+        """Uploads a WAV clip via the Files API resumable protocol.
+
+        Returns ``(fileData_part, file_name)`` once the file is ACTIVE, or
+        ``(None, file_name_or_None)`` on failure. The caller deletes the file
+        (best effort) once transcription is done; leftovers expire after 48h.
+        """
+        file_name = None
+        try:
+            # Step 1: start a resumable upload; the upload URL comes back in
+            # a response header, not the body.
+            start_req = urllib.request.Request(
+                "https://generativelanguage.googleapis.com/upload/v1beta/files",
+                data=json.dumps({"file": {"display_name": "self-whisper-dictation.wav"}}).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": api_key,
+                    "X-Goog-Upload-Protocol": "resumable",
+                    "X-Goog-Upload-Command": "start",
+                    "X-Goog-Upload-Header-Content-Length": str(len(wav_bytes)),
+                    "X-Goog-Upload-Header-Content-Type": "audio/wav",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(start_req, timeout=timeout) as resp:
+                upload_url = resp.headers.get("x-goog-upload-url")
+                resp.read()
+            if not upload_url:
+                print("[GeminiFallback] Files API start returned no upload URL.")
+                return None, None
+
+            # Step 2: send the bytes to that address in one upload+finalize.
+            upload_req = urllib.request.Request(
+                upload_url,
+                data=wav_bytes,
+                headers={
+                    "Content-Type": "audio/wav",
+                    "X-Goog-Upload-Offset": "0",
+                    "X-Goog-Upload-Command": "upload, finalize",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(upload_req, timeout=max(timeout, 60)) as resp:
+                file_info = json.loads(resp.read().decode("utf-8")).get("file", {}) or {}
+            file_name = file_info.get("name")
+            uri = file_info.get("uri")
+            state = file_info.get("state")
+            if not file_name or not uri:
+                print("[GeminiFallback] Files API upload was not accepted.")
+                return None, file_name
+
+            # Step 3: a fresh upload may still be PROCESSING; poll (bounded)
+            # until ACTIVE — the model can only read ACTIVE files.
+            deadline = time.time() + 180
+            while state != "ACTIVE":
+                if state == "FAILED":
+                    print("[GeminiFallback] Files API processing failed for the upload.")
+                    return None, file_name
+                if time.time() > deadline:
+                    print("[GeminiFallback] Uploaded recording did not become ready in time.")
+                    return None, file_name
+                time.sleep(1)
+                get_req = urllib.request.Request(
+                    f"https://generativelanguage.googleapis.com/v1beta/{file_name}",
+                    headers={"x-goog-api-key": api_key},
+                    method="GET",
+                )
+                with urllib.request.urlopen(get_req, timeout=timeout) as resp:
+                    state = json.loads(resp.read().decode("utf-8")).get("state", state)
+
+            return {"fileData": {"fileUri": uri, "mimeType": "audio/wav"}}, file_name
+        except urllib.error.HTTPError as e:
+            try:
+                err_msg = e.read().decode("utf-8")
+            except Exception:
+                err_msg = str(e)
+            print(f"[GeminiFallback] Files API HTTP Error: {e.code} - {err_msg}")
+        except Exception as e:
+            print(f"[GeminiFallback] Files API upload error: {e}")
+        return None, file_name
+
+    @staticmethod
+    def _delete_uploaded_file(file_name: str, api_key: str) -> None:
+        """Best-effort delete of a Files API upload (leftovers expire in 48h)."""
+        if not file_name:
+            return
+        try:
+            req = urllib.request.Request(
+                f"https://generativelanguage.googleapis.com/v1beta/{file_name}",
+                headers={"x-goog-api-key": api_key},
+                method="DELETE",
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                resp.read()
+        except Exception:
+            pass
+
+    @staticmethod
+    def transcribe_audio_clip(
+        pcm_bytes: bytes,
+        api_key: str,
+        model: str = "gemini-transcribe-1",
+        sample_rate: int = 16000,
+        correction_level: str = "high",
+        language_mode: str = "bn_primary",
+        custom_vocabulary: str = "",
+        timeout: int = 12,
+    ) -> str:
+        if not pcm_bytes:
+            return ""
+
+        clean_model = clean_model_name(model)
+        if is_live_transcribe_model(clean_model):
+            # Live-only models have no REST endpoint; their batch twin does.
+            clean_model = "gemini-transcribe-1"
+
+        wav_bytes = GeminiTranscribeFallback._pcm_to_wav_bytes(pcm_bytes, sample_rate)
+        uploaded_name = None
+        try:
+            if len(wav_bytes) <= INLINE_WAV_LIMIT_BYTES:
+                audio_part = {
+                    "inlineData": {
+                        "mimeType": "audio/wav",
+                        "data": base64.b64encode(wav_bytes).decode("utf-8"),
+                    }
+                }
+            else:
+                # Long clip: Files API upload instead of a giant inline body.
+                audio_part, uploaded_name = GeminiTranscribeFallback._upload_wav_file(
+                    wav_bytes, api_key, timeout=timeout
+                )
+                if audio_part is None:
+                    return ""
+
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{clean_model}:generateContent?key={api_key}"
+
+            prompt = build_system_prompt(language_mode, correction_level, custom_vocabulary)
+            payload = GeminiTranscribeFallback._build_payload(
+                clean_model, audio_part, prompt,
+                correction_level=correction_level,
+                language_mode=language_mode,
+                custom_vocabulary=custom_vocabulary,
+            )
+
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as response:
+                    res_json = json.loads(response.read().decode("utf-8"))
+                    text = GeminiTranscribeFallback._parse_response_text(res_json)
+                    if text and contains_devanagari(text):
+                        print("[GeminiFallback] WARNING: fallback output contains "
+                              f"Devanagari (mode={language_mode}); prompt forbids Hindi.")
+                    return text
+            except urllib.error.HTTPError as e:
+                try:
+                    err_msg = e.read().decode("utf-8")
+                except Exception:
+                    err_msg = str(e)
+                print(f"[GeminiFallback] HTTP Error: {e.code} - {err_msg}")
+            except Exception as e:
+                print(f"[GeminiFallback] Request Error: {e}")
+
+            return ""
+        finally:
+            if uploaded_name:
+                GeminiTranscribeFallback._delete_uploaded_file(uploaded_name, api_key)
 
 
 class GeminiRewrite:
@@ -718,8 +1053,10 @@ class GeminiRewrite:
         language_mode: str,
     ) -> str:
         """Shared text-only REST call. Returns output text or "" on failure."""
-        clean_model = (model or "").replace("models/", "").strip() or "gemini-3.5-flash-lite"
-        if "transcribe-live" in clean_model:
+        clean_model = clean_model_name(model) or "gemini-3.5-flash-lite"
+        if "transcribe" in clean_model:
+            # ASR models (live or batch) transcribe audio; they cannot run
+            # this text-only rewrite/translate pass.
             clean_model = "gemini-3.5-flash-lite"
 
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{clean_model}:generateContent?key={api_key}"

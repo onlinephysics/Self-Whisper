@@ -11,8 +11,17 @@ from typing import Any, Dict
 DEFAULT_CONFIG: Dict[str, Any] = {
     # Google AI Studio API Settings
     "api_key": os.environ.get("GEMINI_API_KEY", os.environ.get("GOOGLE_API_KEY", "")),
-    "model": "gemini-3.5-transcribe-live",
-    "fallback_model": "gemini-2.0-flash",
+    # gemini-transcribe-live-1 streams over the Live API (real-time typing).
+    # gemini-transcribe-1 is its non-streaming twin: no live typing, the clip
+    # is transcribed in one REST call when you stop (also the WS fallback).
+    "model": "gemini-transcribe-live-1",
+    "fallback_model": "gemini-transcribe-1",
+    # Transcription engine: "live" (stream + type as you speak; that text is
+    # final), "batch" (record first, transcribe whole clip on stop, no live
+    # typing), or "mix" (live preview while speaking — dimmed in the preview
+    # bubble — then the batch transcript replaces it on stop). Resolved
+    # against `model`/`fallback_model` by resolve_transcription_plan().
+    "transcription_engine": "live",
 
     # Language & Auto-Correction
     # Options: "bn_primary" (Bangla primary + English), "bn_only", "en_only", "auto"
@@ -95,6 +104,33 @@ class ConfigManager:
                     # translation is Rewrite-model only now).
                     self.config.pop("translator_engine", None)
                     self.config.pop("translator_use_live", None)
+                    # Upgrade the Dec 2026 Transcribe 1 releases (documented
+                    # drop-in replacements for the 3.5 Transcribe models).
+                    if self.config.get("model") == "gemini-3.5-transcribe-live":
+                        self.config["model"] = "gemini-transcribe-live-1"
+                    elif self.config.get("model") == "gemini-3.5-transcribe":
+                        self.config["model"] = "gemini-transcribe-1"
+                    if self.config.get("fallback_model") in (
+                        "gemini-2.0-flash",
+                        "gemini-3.5-transcribe-live",
+                        "gemini-3.5-transcribe",
+                    ):
+                        self.config["fallback_model"] = "gemini-transcribe-1"
+                    # Engine migration: configs saved before the engine
+                    # setting existed keep behaving as their model choice
+                    # dictated (batch model -> batch engine, else live).
+                    # Keyed off the SAVED dict: the merged config already
+                    # holds the "live" default, which must not mask a
+                    # saved batch-model choice.
+                    saved_engine = saved.get("transcription_engine") if isinstance(saved, dict) else None
+                    engine = str(saved_engine or "").strip().lower()
+                    if engine not in ("live", "batch", "mix"):
+                        engine = (
+                            "batch"
+                            if self.config.get("model") in ("gemini-transcribe-1", "gemini-3.5-transcribe")
+                            else "live"
+                        )
+                        self.config["transcription_engine"] = engine
             except Exception as e:
                 print(f"[ConfigManager] Warning: Error loading config file: {e}")
         return self.config
