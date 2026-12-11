@@ -1731,12 +1731,18 @@ class TestSelfWhisper(unittest.TestCase):
             self.assertFalse(rewrite_needed())
             self.assertFalse(dlg.rewrite_model_label.isEnabled())
             self.assertFalse(dlg.vad_silence_combo.isEnabled())
+            # Tone changer is a rewrite-model feature: grayed with Rewrite off.
+            self.assertFalse(dlg.tone_combo.isEnabled())
+            self.assertFalse(dlg.tone_label.isEnabled())
 
-            # Rewrite pass on -> rewrite model row live again.
+            # Rewrite pass on -> rewrite model row and Tone changer live again.
             dlg.rewrite_check.setChecked(True)
             self.assertTrue(rewrite_needed())
+            self.assertTrue(dlg.tone_combo.isEnabled())
+            self.assertTrue(dlg.tone_label.isEnabled())
             dlg.rewrite_check.setChecked(False)
             self.assertFalse(rewrite_needed())
+            self.assertFalse(dlg.tone_combo.isEnabled())
 
             # Tone changer alone also needs the rewrite model.
             dlg.tone_combo.setCurrentIndex(dlg.tone_combo.findData("professional"))

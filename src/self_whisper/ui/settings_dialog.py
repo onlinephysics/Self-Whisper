@@ -916,6 +916,12 @@ class SettingsDialog(QDialog):
             self.fetch_models_btn.setEnabled(needed)
         if hasattr(self, "rewrite_model_label"):
             self.rewrite_model_label.setEnabled(needed)
+        # The Tone changer is a rewrite-model feature: it is only usable
+        # while the Rewrite pass (its master switch) is on.
+        if tone_combo is not None:
+            tone_combo.setEnabled(rewrite_on)
+        if hasattr(self, "tone_label"):
+            self.tone_label.setEnabled(rewrite_on)
 
     def _update_vad_silence_enabled(self, _value=None):
         """Gray out the VAD silence combo when Auto-stop on silence is off."""
@@ -1615,7 +1621,8 @@ class SettingsDialog(QDialog):
 
         tone_row = QHBoxLayout()
         tone_row.setSpacing(8)
-        tone_row.addWidget(self._row_label("Tone changer:", tab))
+        self.tone_label = self._row_label("Tone changer:", tab)
+        tone_row.addWidget(self.tone_label)
         self.tone_combo = self._compact_combo(_NoWheelComboBox(tab))
         self.tone_combo.setObjectName("tone_combo")
         self.tone_combo.addItem("Off", "off")
